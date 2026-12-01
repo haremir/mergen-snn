@@ -13,6 +13,7 @@ from typing import Dict, Optional, Tuple, Union
 import snntorch as snn
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class HybridSelfAttention(nn.Module):
@@ -70,16 +71,15 @@ class HybridSelfAttention(nn.Module):
         k_heads = k.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
         v_heads = v.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
 
-        # 3. Sürekli Attention Ağırlıkları (Softmax ile causal maskeli)
-        scores = torch.matmul(q_heads, k_heads.transpose(-2, -1)) / (self.head_dim ** 0.5)
-
-        # Gelecek token'ları maskele (Causal autoregressive mask)
-        mask = torch.tril(torch.ones(T, T, device=x.device)).bool()
-        scores = scores.masked_fill(~mask, float("-inf"))
-        attn_weights = torch.softmax(scores, dim=-1)
-
-        # 4. Dikkat ağırlıkları ile spike V çarpımı: Softmax(Q @ K^T) @ V_spike
-        out = torch.matmul(attn_weights, v_heads)  # (B, H, T, head_dim)
+        # 3-4. Flash / SDPA Causal Attention + V_spike
+        # Not: autocast bf16/fp16 altında q/k düşük hassasiyette olurken LIF V fp32 kalabilir.
+        # Binary spike {0, 1} için q_heads.dtype dönüşümü kayıpsızdır ve hızlı CUDA çekirdeğini korur.
+        out = F.scaled_dot_product_attention(
+            q_heads,
+            k_heads,
+            v_heads.to(q_heads.dtype),
+            is_causal=True,
+        )  # (B, H, T, head_dim)
         out = out.transpose(1, 2).contiguous().view(B, T, D)
 
         # 5. Çıkış projeksiyonu

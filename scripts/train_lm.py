@@ -139,6 +139,9 @@ def main():
 
     device = get_device(prefer=prefer_device)
     dev_name = device_name(device)
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
 
     data_dir = Path(cfg.get("paths", {}).get("data_processed", "data/processed"))
     checkpoints_dir = Path(cfg.get("paths", {}).get("checkpoints", "checkpoints"))
@@ -163,7 +166,28 @@ def main():
     warmup_steps = int(cfg.get("training", {}).get("warmup_steps", 500))
     chars_per_token = float(cfg.get("training", {}).get("chars_per_token", 3.29 if is_bpe else 1.0))
     optimizer_name = str(cfg.get("training", {}).get("optimizer", "sgd")).lower()
+    weight_decay = float(cfg.get("training", {}).get("weight_decay", 0.1))
+    precision_cfg = str(cfg.get("training", {}).get("precision", "fp32")).lower()
+    eval_every_cfg = cfg.get("training", {}).get("eval_every", None)
+    eval_every = int(eval_every_cfg) if eval_every_cfg is not None else None
+    val_max_steps = int(cfg.get("training", {}).get("val_max_steps", 100))
     early_stop_patience = int(cfg.get("training", {}).get("early_stop_patience", 0))
+
+    if device.type == "cuda":
+        if precision_cfg == "auto":
+            precision_cfg = "bf16" if torch.cuda.is_bf16_supported() else "fp16"
+        elif precision_cfg == "bf16" and not torch.cuda.is_bf16_supported():
+            logger.warning("CUDA cihazı bf16 desteklemiyor, fp16 precision'a düşülüyor.")
+            precision_cfg = "fp16"
+    else:
+        precision_cfg = "fp32"
+
+    amp_dtype = (
+        torch.bfloat16
+        if precision_cfg == "bf16"
+        else (torch.float16 if precision_cfg == "fp16" else None)
+    )
+    scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == torch.float16 and device.type == "cuda"))
     spike_reg_weight = float(cfg.get("training", {}).get("spike_reg_weight", 0.0))
     target_spike = float(cfg.get("training", {}).get("target_spike", 0.25))
 
@@ -274,12 +298,16 @@ def main():
     train_dataset = CharDataset(train_bin, block_size=block_size, stride=block_size, use_streaming=use_streaming)
     val_dataset = CharDataset(val_bin, block_size=block_size, stride=block_size, use_streaming=use_streaming)
 
+    if sys.platform == "win32":
+        num_workers = 0
+
     train_loader = DataLoader(
         train_dataset,
         batch_size=batch_size,
         shuffle=True,
         num_workers=num_workers,
         pin_memory=pin_memory,
+        persistent_workers=(num_workers > 0),
     )
     val_loader = DataLoader(
         val_dataset,
@@ -287,6 +315,7 @@ def main():
         shuffle=False,
         num_workers=num_workers,
         pin_memory=pin_memory,
+        persistent_workers=(num_workers > 0),
     )
 
     # Model oluştur
@@ -365,13 +394,40 @@ def main():
             print(f"  {name:<25}: {count:>12,}  (şekil: {list(p.shape)}) [Tied / Paylaşımlı]")
     print(f"Toplam Parametre Sayısı: {total_params:,}\n")
 
-    logger.info(f"Cihaz: {dev_name} ({device})")
+    logger.info(f"Cihaz: {dev_name} ({device}) | Precision: {precision_cfg}")
     logger.info(f"Model: {model.__class__.__name__} | vocab={vocab_size}, embed={embed_dim}, hidden={hidden_size}, beta={beta}, threshold={threshold}")
-    logger.info(f"Eğitim: batch_size={batch_size}, num_steps={num_steps}, epochs={epochs}, lr={lr}, spike_reg={spike_reg_weight}, target_spike={target_spike}")
-    logger.info(f"Adım Sınırı (max_steps_per_epoch): {max_steps_per_epoch}")
+    logger.info(f"Eğitim: batch_size={batch_size}, num_steps={num_steps}, epochs={epochs}, optimizer={optimizer_name}, lr={lr}, wd={weight_decay}, spike_reg={spike_reg_weight}, target_spike={target_spike}")
+    logger.info(f"Adım Sınırı (max_steps_per_epoch): {max_steps_per_epoch} | eval_every={eval_every}")
 
-    # Optimizatör: Adam veya SGD
-    if optimizer_name == "adam":
+    # Optimizatör: AdamW, Adam veya SGD
+    if optimizer_name == "adamw":
+        decay_params = []
+        no_decay_params = []
+        for pname, p in model.named_parameters():
+            if not p.requires_grad:
+                continue
+            if p.ndim < 2 or "embed" in pname or "pos" in pname:
+                no_decay_params.append(p)
+            else:
+                decay_params.append(p)
+        param_groups = [
+            {"params": decay_params, "weight_decay": weight_decay},
+            {"params": no_decay_params, "weight_decay": 0.0},
+        ]
+        try:
+            optimizer = torch.optim.AdamW(
+                param_groups,
+                lr=lr,
+                betas=(0.9, 0.95),
+                fused=(device.type == "cuda"),
+            )
+        except (TypeError, RuntimeError):
+            optimizer = torch.optim.AdamW(
+                param_groups,
+                lr=lr,
+                betas=(0.9, 0.95),
+            )
+    elif optimizer_name == "adam":
         optimizer = torch.optim.Adam(
             model.parameters(),
             lr=lr,
@@ -400,6 +456,7 @@ def main():
     start_epoch = 0
     start_step_in_epoch = 0
     global_step = 0
+    tokens_seen = 0
     best_val_loss = float("inf")
     best_ckpt_path = checkpoints_dir / f"{prefix}_best.pt"
 
@@ -445,7 +502,13 @@ def main():
                     )
                 else:
                     model.load_state_dict(ckpt_data["model_state_dict"], strict=False)
-                    if "optimizer_state_dict" in ckpt_data and ckpt_data["optimizer_state_dict"] is not None:
+                    ckpt_batch_size = ckpt_data.get("batch_size")
+                    batch_changed = ckpt_batch_size is not None and int(ckpt_batch_size) != batch_size
+                    if batch_changed:
+                        logger.warning(
+                            f"Batch boyutu değişti ({ckpt_batch_size} -> {batch_size}); optimizer ve scheduler state atlanıyor."
+                        )
+                    elif "optimizer_state_dict" in ckpt_data and ckpt_data["optimizer_state_dict"] is not None:
                         optimizer.load_state_dict(ckpt_data["optimizer_state_dict"])
 
                     best_val_loss = ckpt_data.get("best_val_loss", ckpt_data.get("val_loss", float("inf")))
@@ -453,9 +516,16 @@ def main():
                         rng_s = ckpt_data["rng_state"]
                         torch.set_rng_state(rng_s.cpu() if hasattr(rng_s, "cpu") else rng_s)
 
-                    # Adım ve epoch hesaplama
-                    if "step" in ckpt_data and ckpt_data["step"] is not None:
+                    # Token ve adım/epoch hesaplama
+                    tokens_per_step = max(batch_size * block_size, 1)
+                    if "tokens_seen" in ckpt_data and ckpt_data["tokens_seen"] is not None:
+                        tokens_seen = int(ckpt_data["tokens_seen"])
+                        global_step = tokens_seen // tokens_per_step
+                        start_epoch = global_step // steps_per_epoch
+                        start_step_in_epoch = global_step % steps_per_epoch
+                    elif "step" in ckpt_data and ckpt_data["step"] is not None:
                         global_step = int(ckpt_data["step"])
+                        tokens_seen = global_step * tokens_per_step
                         start_epoch = global_step // steps_per_epoch
                         start_step_in_epoch = global_step % steps_per_epoch
                     elif "epoch" in ckpt_data and ckpt_data["epoch"] is not None:
@@ -463,9 +533,10 @@ def main():
                         start_epoch = completed_epoch
                         start_step_in_epoch = 0
                         global_step = completed_epoch * steps_per_epoch
+                        tokens_seen = global_step * tokens_per_step
 
                     # Scheduler durumu
-                    if "scheduler_state_dict" in ckpt_data and ckpt_data["scheduler_state_dict"] is not None:
+                    if not batch_changed and "scheduler_state_dict" in ckpt_data and ckpt_data["scheduler_state_dict"] is not None:
                         scheduler.load_state_dict(ckpt_data["scheduler_state_dict"])
                     else:
                         import warnings
@@ -477,7 +548,7 @@ def main():
                     logger.info(
                         f"Resume başarılı! Kaldığı yer: Epoch {start_epoch + 1}/{epochs}, "
                         f"Epoch-İçi Adım {start_step_in_epoch}/{steps_per_epoch}, Toplam Adım {global_step}, "
-                        f"Önceki best_val_loss={best_val_loss:.4f}"
+                        f"tokens_seen={tokens_seen/1e6:.2f}M, Önceki best_val_loss={best_val_loss:.4f}"
                     )
             except Exception as e:
                 logger.warning(f"Resume checkpoint yüklenemedi: {e}")
@@ -515,8 +586,16 @@ def main():
             is_bpe=is_bpe,
             spike_reg_weight=spike_reg_weight,
             target_spike=target_spike,
+            amp_dtype=amp_dtype,
+            scaler=scaler,
+            val_loader=val_loader,
+            eval_every=eval_every,
+            val_max_steps=val_max_steps,
+            tokens_seen_offset=tokens_seen,
+            batch_size=batch_size,
         )
         global_step += steps_done
+        tokens_seen += steps_done * batch_size * block_size
 
         val_loss, val_bpb, val_elapsed = eval_epoch_lm(
             model=model,
@@ -525,6 +604,7 @@ def main():
             num_steps=num_steps,
             max_steps=max_steps_per_epoch,
             chars_per_token=chars_per_token,
+            amp_dtype=amp_dtype,
         )
 
         epoch_duration = time.time() - t0
@@ -550,6 +630,9 @@ def main():
         ckpt_payload = {
             "epoch": epoch + 1,
             "step": global_step,
+            "tokens_seen": tokens_seen,
+            "batch_size": batch_size,
+            "block_size": block_size,
             "model_state_dict": cpu_model_state,
             "optimizer_state_dict": optimizer.state_dict(),
             "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
@@ -573,6 +656,9 @@ def main():
         torch.save({
             "epoch": epoch + 1,
             "step": global_step,
+            "tokens_seen": tokens_seen,
+            "batch_size": batch_size,
+            "block_size": block_size,
             "model_state_dict": cpu_model_state,
             "val_loss": val_loss,
             "best_val_loss": best_val_loss,
@@ -602,6 +688,10 @@ def main():
     torch.save(
         {
             "epoch": len(train_losses),
+            "step": global_step,
+            "tokens_seen": tokens_seen,
+            "batch_size": batch_size,
+            "block_size": block_size,
             "model_state_dict": cpu_model_state,
             "optimizer_state_dict": optimizer.state_dict(),
             "train_loss": train_losses[-1] if train_losses else None,

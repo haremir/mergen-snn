@@ -33,7 +33,7 @@ PROGRESS_JSON = RUNS_DIR / "stage8_progress.json"
 MONITOR_LOG = RUNS_DIR / "stage8_monitor.log"
 TRIGGER_FILE = RUNS_DIR / "report_now.trigger"
 
-DEFAULT_SESSION = "mergen-spike-10m"
+DEFAULT_SESSION = "mergen-stage8-100m"
 DEFAULT_REPORT_INTERVAL = 1800  # 30 dakika (1800 saniye)
 
 PROBE_CODE = r'''
@@ -43,13 +43,13 @@ train_log = "/content/mergen-snn/runs/stage8_hybrid_100m.log"
 train_tail = ""
 if os.path.exists(train_log):
     with open(train_log, "r", encoding="utf-8", errors="replace") as f:
-        train_tail = "".join(f.readlines()[-12:]).strip()
+        train_tail = "".join(f.readlines()[-30:]).strip()
 
 gpu_info = ""
 try:
     smi = subprocess.check_output([
         "nvidia-smi",
-        "--query-gpu=utilization.gpu,memory.used,memory.total",
+        "--query-gpu=name,utilization.gpu,memory.used,memory.total",
         "--format=csv,noheader,nounits"
     ]).decode().strip()
     gpu_info = smi
@@ -119,22 +119,33 @@ def cleanup_local_old_steps():
                 pass
 
 
-def sync_download(session: str, remote_path: str, local_path: Path, cname: str):
+def sync_download(session: str, remote_path: str, local_path: Path, cname: str, expected_size_mb: Optional[float] = None) -> bool:
     try:
         log(f"📥 Checkpoint senkronize ediliyor: {cname}")
         cmd = ["uv", "tool", "run", "colabapi", "raw", "--", "download", "-s", session, remote_path, str(local_path)]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-        if res.returncode == 0:
-            log(f"✅ Checkpoint başarıyla indirildi: {cname}")
+        if res.returncode == 0 and local_path.exists():
+            local_mb = local_path.stat().st_size / (1024 * 1024)
+            if expected_size_mb and expected_size_mb > 0:
+                if abs(local_mb - expected_size_mb) / expected_size_mb > 0.02:
+                    log(f"⚠️ Checkpoint eksik/bozuk indirildi ({cname}: {local_mb:.2f} MB vs {expected_size_mb:.2f} MB), siliniyor ve tekrar denenecek.")
+                    try:
+                        local_path.unlink()
+                    except OSError:
+                        pass
+                    return False
+            log(f"✅ Checkpoint başarıyla indirildi: {cname} ({local_mb:.2f} MB)")
             cleanup_local_old_steps()
+            return True
         else:
             log(f"⚠️ Checkpoint indirme hatası ({cname}): {res.stderr.strip() or res.stdout.strip()}")
+            return False
     except Exception as e:
         log(f"⚠️ Checkpoint indirme istisnası ({cname}): {e}")
+        return False
 
 
 def run_colab_probe(session: str, timeout: int = 40):
-    cleanup_stale_locks()
     cmd = ["uv", "tool", "run", "colabapi", "raw", "--", "exec", "-s", session, "--timeout", "30"]
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
@@ -159,7 +170,7 @@ def run_colab_probe(session: str, timeout: int = 40):
 
 
 def parse_metrics_from_tail(log_tail: str) -> Dict[str, Any]:
-    """Log kuyruğundan son adım, loss, ppl, spk_rate ve hız bilgilerini çeker."""
+    """Log kuyruğundan son adım, loss, ppl, spk_rate, hız ve val bilgilerini çeker."""
     metrics = {
         "step": None,
         "total_steps": None,
@@ -167,7 +178,12 @@ def parse_metrics_from_tail(log_tail: str) -> Dict[str, Any]:
         "ppl": None,
         "spk_rate": None,
         "speed": None,
+        "tok_s": None,
+        "tokens_seen_m": None,
         "lr": None,
+        "val_step": None,
+        "val_loss": None,
+        "val_ppl": None,
         "last_line": "",
     }
     lines = [l.strip() for l in log_tail.splitlines() if l.strip()]
@@ -176,35 +192,49 @@ def parse_metrics_from_tail(log_tail: str) -> Dict[str, Any]:
 
     metrics["last_line"] = lines[-1]
 
-    # Step satırlarını geriden öne ara
     for line in reversed(lines):
-        # Örnek: Step 2400/1953125 (Total 2400) | loss=8.1234 (cum:8.20) | ppl=3380.5 | bpb=3.56 | lr=0.000300 | spk=18.4% | 5.2step/s
-        m_step = re.search(r"Step\s+(\d+)/(\d+)", line)
-        if m_step:
-            metrics["step"] = int(m_step.group(1))
-            metrics["total_steps"] = int(m_step.group(2))
+        if metrics["val_step"] is None:
+            m_val = re.search(r"VAL Step\s+(\d+)\s*\|\s*val_loss=([\d\.]+)\s*\|\s*val_ppl=([\d\.]+)", line)
+            if m_val:
+                metrics["val_step"] = int(m_val.group(1))
+                metrics["val_loss"] = float(m_val.group(2))
+                metrics["val_ppl"] = float(m_val.group(3))
 
-        m_loss = re.search(r"loss=([\d\.]+)", line)
-        if m_loss and metrics["loss"] is None:
-            metrics["loss"] = float(m_loss.group(1))
+        if metrics["step"] is None:
+            m_step = re.search(r"Step\s+(\d+)/(\d+)", line)
+            if m_step:
+                metrics["step"] = int(m_step.group(1))
+                metrics["total_steps"] = int(m_step.group(2))
 
-        m_ppl = re.search(r"ppl=([\d\.]+)", line)
-        if m_ppl and metrics["ppl"] is None:
-            metrics["ppl"] = float(m_ppl.group(1))
+                m_loss = re.search(r"loss=([\d\.]+)", line)
+                if m_loss:
+                    metrics["loss"] = float(m_loss.group(1))
 
-        m_spk = re.search(r"spk=([\d\.]+)%", line)
-        if m_spk and metrics["spk_rate"] is None:
-            metrics["spk_rate"] = float(m_spk.group(1))
+                m_ppl = re.search(r"ppl=([\d\.]+)", line)
+                if m_ppl:
+                    metrics["ppl"] = float(m_ppl.group(1))
 
-        m_spd = re.search(r"([\d\.]+)step/s", line)
-        if m_spd and metrics["speed"] is None:
-            metrics["speed"] = float(m_spd.group(1))
+                m_spk = re.search(r"spk=([\d\.]+)%", line)
+                if m_spk:
+                    metrics["spk_rate"] = float(m_spk.group(1))
 
-        m_lr = re.search(r"lr=([\d\.]+)", line)
-        if m_lr and metrics["lr"] is None:
-            metrics["lr"] = float(m_lr.group(1))
+                m_spd = re.search(r"([\d\.]+)step/s", line)
+                if m_spd:
+                    metrics["speed"] = float(m_spd.group(1))
 
-        if metrics["step"] is not None:
+                m_toks = re.search(r"([\d\.]+)k tok/s", line)
+                if m_toks:
+                    metrics["tok_s"] = float(m_toks.group(1)) * 1000.0
+
+                m_seen = re.search(r"seen=([\d\.]+)M", line)
+                if m_seen:
+                    metrics["tokens_seen_m"] = float(m_seen.group(1))
+
+                m_lr = re.search(r"lr=([\d\.]+)", line)
+                if m_lr:
+                    metrics["lr"] = float(m_lr.group(1))
+
+        if metrics["step"] is not None and metrics["val_step"] is not None:
             break
 
     return metrics
@@ -216,7 +246,7 @@ def print_formal_report(data: Dict[str, Any], trigger_type: str = "PERİYODİK (
     gpu = data.get("gpu", "N/A")
     running = "🟢 AKTİF ÇALIŞIYOR" if data.get("train_running") else "⏸️ DURDU / BEKLEMEDE"
     step = m.get("step")
-    tot = m.get("total_steps") or 1953125
+    tot = m.get("total_steps") or 244140
     pct = (step / tot * 100) if step and tot else 0.0
 
     speed = m.get("speed")
@@ -227,13 +257,19 @@ def print_formal_report(data: Dict[str, Any], trigger_type: str = "PERİYODİK (
     print("\n" + sep)
     print(f"📊 [STAGE 8 - 100M HİBRİT RAPORU] — {trigger_type}")
     print(f"🕒 Zaman: {time.strftime('%Y-%m-%d %H:%M:%S')} | Durum: {running}")
-    print(f"🎮 GPU (T4): {gpu}")
+    print(f"🎮 GPU: {gpu}")
     print(sep)
     if step is not None:
-        print(f"📈 İlerleme     : Adım {step:,} / {tot:,} (%{pct:.2f})")
+        tok_s = m.get("tok_s")
+        tok_str = f" | {tok_s/1000:.1f}k tok/s" if tok_s else ""
+        seen_m = m.get("tokens_seen_m")
+        seen_str = f" | Görülen: {seen_m:.1f}M token" if seen_m else ""
+        print(f"📈 İlerleme     : Adım {step:,} / {tot:,} (%{pct:.2f}){seen_str}")
         print(f"📉 Train Loss   : {m.get('loss', 'N/A')} | PPL: {m.get('ppl', 'N/A')}")
+        if m.get("val_loss") is not None:
+            print(f"🧪 Val (Step {m.get('val_step')}): val_loss={m.get('val_loss')} | val_ppl={m.get('val_ppl')}")
         print(f"⚡ Spike Rate   : %{m.get('spk_rate', 'N/A')} (Hedef: %15-30)")
-        print(f"🚀 Hız / ETA    : {speed or 'N/A'} step/s | Kalan: {eta_str}")
+        print(f"🚀 Hız / ETA    : {speed or 'N/A'} step/s{tok_str} | Kalan: {eta_str}")
         print(f"🎯 Öğrenme Oranı: {m.get('lr', 'N/A')}")
     else:
         print(f"📄 Son Log Satırı: {m.get('last_line', 'Henüz log satırı yok')}")
@@ -285,16 +321,16 @@ def main():
 
     log(f"🚀 Stage 8 Monitor Daemon başlatıldı (Oturum: {args.session}, Rapor Aralığı: {args.interval}s / {args.interval/60:.0f} dk)...")
 
+    cleanup_stale_locks()
     last_report_time = 0
     seen_ckpts = {f.name for f in LOCAL_CKPT_DIR.glob("*.pt")}
 
     while True:
-        cleanup_stale_locks()
         now = time.time()
         is_triggered = check_and_clear_trigger()
         time_for_report = (now - last_report_time >= args.interval)
 
-        # Her 60 saniyede bir Colab'ı sorgula
+        # Her 60 saniyede bir Colab'ı sorgula (aynı zamanda keep-alive işlevi görür)
         retcode, stdout, stderr = run_colab_probe(args.session, timeout=40)
 
         if retcode == 0 and "---JSON_OUTPUT---" in stdout:
@@ -327,15 +363,28 @@ def main():
             for ckpt in info.get("ckpts", []):
                 cname = ckpt["name"]
                 if cname not in seen_ckpts:
-                    seen_ckpts.add(cname)
                     if "weights.pt" in cname or "best.pt" in cname:
                         log(f"⭐ YENİ MODEL AĞIRLIĞI TESPİT EDİLDİ: {cname} ({ckpt['size_mb']} MB)")
-                        sync_download(args.session, ckpt["path"], LOCAL_CKPT_DIR / cname, cname)
+                        ok = sync_download(
+                            args.session,
+                            ckpt["path"],
+                            LOCAL_CKPT_DIR / cname,
+                            cname,
+                            expected_size_mb=ckpt.get("size_mb"),
+                        )
+                        if ok:
+                            seen_ckpts.add(cname)
+                    else:
+                        seen_ckpts.add(cname)
 
         else:
             log(f"⚠️ Colab probe yanıt vermedi (retcode={retcode})")
 
-        time.sleep(15)  # 15 saniyede bir döngü ve trigger kontrolü
+        # 60 saniyede bir yoklama; trigger varsa hemen yanıt verebilmek için 5s adımlarla uyuma
+        for _ in range(12):
+            if TRIGGER_FILE.exists() or Path("/tmp/report_now").exists():
+                break
+            time.sleep(5)
 
 
 if __name__ == "__main__":

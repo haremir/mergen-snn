@@ -8,6 +8,7 @@
 - Kesinti durumunda Colab'deki mevcut boyuttan kusursuz resume eder.
 """
 
+import argparse
 import gzip
 import os
 from pathlib import Path
@@ -132,21 +133,63 @@ os.remove('{c_remote_temp}')
     assert final_rem_size == total_size, f"Boyut uyuşmazlığı: {final_rem_size} vs {total_size}"
 
 
+def upload_direct_file(local_path: Path, remote_path: str):
+    total_size = local_path.stat().st_size
+    print(f"\nDoğrudan Yükleme: {local_path.name} ({total_size / (1024**2):.1f} MB) -> {remote_path}")
+    remote_size = get_remote_file_size(remote_path)
+    if remote_size == total_size:
+        print(f"✅ Colab üzerinde zaten mevcut ({remote_size:,} bayt). Atlanıyor.")
+        return
+
+    cmd = ["uv", "tool", "run", "colabapi", "raw", "--", "upload", "-s", SESSION, str(local_path), remote_path]
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    if res.returncode == 0:
+        print(f"✅ Yüklendi: {local_path.name}")
+    else:
+        print(f"⚠️ Yükleme çıktısı: {res.stdout.strip()} | {res.stderr.strip()}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Stage 8 Colab veri ve checkpoint yükleme aracı")
+    parser.add_argument("--val-only", action="store_true", help="Yalnızca tokenizer ve val setini yükle (train ve eski checkpoint atlanır)")
+    args = parser.parse_args()
+
     data_dir = PROJECT_ROOT / "data" / "processed"
+    tokenizer_file = data_dir / "tokenizer_bpe_v2.json"
+    val_file = data_dir / "bpe_val_v3b.bin"
     train_file = data_dir / "bpe_train_v3c.bin"
+    ckpt_dir = PROJECT_ROOT / "checkpoints"
 
     print("==========================================")
     print("STAGE 8 HIZLI YÜKLEME PIPELINE (GZIP STREAM)")
-    print(f"Oturum: {SESSION}")
+    print(f"Oturum: {SESSION} | val_only={args.val_only}")
     print("==========================================")
 
     t0_all = time.time()
-    upload_compressed_streaming(train_file, "/content/mergen-snn/data/processed/bpe_train_v3c.bin")
+
+    # 1. Tokenizer
+    if tokenizer_file.exists():
+        upload_direct_file(tokenizer_file, "/content/mergen-snn/data/processed/tokenizer_bpe_v2.json")
+
+    # 2. Val set
+    if val_file.exists():
+        upload_compressed_streaming(val_file, "/content/mergen-snn/data/processed/bpe_val_v3b.bin")
+
+    if not args.val_only:
+        # 3. Checkpoint (son kaydedilen ağırlıklar)
+        ckpts = sorted(list(ckpt_dir.glob("stage8_hybrid_100m_step*_weights.pt")), key=lambda p: p.stat().st_mtime)
+        if ckpts:
+            latest_ckpt = ckpts[-1]
+            print(f"\n🔄 En güncel checkpoint yükleniyor: {latest_ckpt.name}")
+            upload_compressed_streaming(latest_ckpt, f"/content/mergen-snn/checkpoints/{latest_ckpt.name}")
+
+        # 4. Train dataset (4 GB Gzip stream)
+        upload_compressed_streaming(train_file, "/content/mergen-snn/data/processed/bpe_train_v3c.bin")
+
     total_time = time.time() - t0_all
 
     print("\n" + "=" * 60)
-    print(f"TÜM VERİ SETLERİ COLAB'A BAŞARIYLA YÜKLENDİ! Toplam süre: {total_time/60:.1f} dakika")
+    print(f"VERİ AKTARIMI TAMAMLANDI! Toplam süre: {total_time/60:.1f} dakika")
     print("=" * 60)
 
 
