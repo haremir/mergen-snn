@@ -36,10 +36,10 @@ def test_remote_status_reads_only_latest_run(tmp_path, monkeypatch):
     assert info["files"][0][:2] == ["a_step5_weights.pt", 3]
 
 
-def test_downloads_newest_weights_best_and_final():
+def test_downloads_only_newest_weights_and_best():
     files = [["m_step1_weights.pt", 1, 1.0], ["m_step2_weights.pt", 1, 2.0], ["m_step2.pt", 9, 2.0],
              ["m_best.pt", 1, 1.5], ["m_final.pt", 1, 3.0]]
-    assert [f[0] for f in common.pick_downloads(files)] == ["m_step2_weights.pt", "m_best.pt", "m_final.pt"]
+    assert [f[0] for f in common.pick_downloads(files)] == ["m_step2_weights.pt", "m_best.pt"]
 
 
 def test_launch_code_is_valid_python():

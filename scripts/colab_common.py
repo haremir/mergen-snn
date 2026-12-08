@@ -110,10 +110,10 @@ def session_exists(session: str):
 
 
 def pick_downloads(files) -> list:
-    """İndirilecek dosyalar: en yeni ağırlık, en iyi model ve (varsa) final."""
+    """İndirilecek dosyalar: en yeni ağırlık ve en iyi model (optimizer'lı büyük dosyalar Drive'da kalır)."""
     weights = [f for f in files if f[0].endswith("_weights.pt")]
     picked = [max(weights, key=lambda f: f[2])] if weights else []
-    picked += [f for f in files if f[0].endswith(("_best.pt", "_final.pt"))]
+    picked += [f for f in files if f[0].endswith("_best.pt")]
     return picked
 
 
@@ -125,7 +125,7 @@ def sync_checkpoints(session: str, files, keep_weights: int = 2) -> bool:
         target = LOCAL_CKPT_DIR / name
         if target.exists() and target.stat().st_size == size and target.stat().st_mtime >= mtime:
             continue
-        part = target.with_suffix(".part")
+        part = target.with_suffix(f".{os.getpid()}.part")  # iki script çakışmasın
         log(f"İndiriliyor: {name} ({size / 1e6:.0f} MB)")
         result = colab("download", "-s", session, f"{REMOTE_CKPT_DIR}/{name}", str(part), timeout=1800)
         if result.returncode == 0 and part.exists() and part.stat().st_size == size:
