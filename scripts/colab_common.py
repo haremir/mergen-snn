@@ -6,6 +6,7 @@ Tek hesapla çalışır; hangi hesapla giriş yaptıysan o kullanılır.
 
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -35,12 +36,32 @@ def colab(*args: str, stdin: str = None, timeout: int = 120, interactive: bool =
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     if interactive:
         return subprocess.run(cmd, env=env)
+    return run_with_timeout(cmd, stdin, timeout, env)
+
+
+def run_with_timeout(cmd, stdin, timeout, env=None):
+    """Süre dolunca tüm süreç ağacını öldürür.
+
+    subprocess.run yalnız ilk süreci öldürür; uv'nin alt süreçleri boruları açık
+    tuttuğu için çağrı sonsuza kadar asılı kalabiliyor.
+    """
+    process = subprocess.Popen(
+        cmd, stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        encoding="utf-8", errors="replace", env=env, start_new_session=sys.platform != "win32",
+    )
     try:
-        return subprocess.run(
-            cmd, input=stdin, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", env=env, timeout=timeout,
-        )
+        out, err = process.communicate(stdin, timeout=timeout)
+        return subprocess.CompletedProcess(cmd, process.returncode, out, err)
     except subprocess.TimeoutExpired:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
+        else:
+            os.killpg(process.pid, signal.SIGKILL)
+        try:
+            process.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            pass
         return subprocess.CompletedProcess(cmd, -1, "", "zaman aşımı")
 
 
