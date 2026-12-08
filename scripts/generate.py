@@ -17,6 +17,8 @@ import torch
 import yaml
 
 from mergen.data.char_dataset import decode as char_decode, encode as char_encode, load_charset
+from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
+from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
 from mergen.models.snn_lm import CharSNNLM
 from mergen.models.snn_lm_bpe import BpeSNNLM
 from mergen.utils.device import device_name, get_device
@@ -63,10 +65,19 @@ def sample_token(
     temperature: float = 1.0,
     top_k: int = 40,
     top_p: float = 0.9,
+    repetition_penalty: float = 1.2,
+    generated_ids: Optional[List[int]] = None,
 ) -> int:
-    """Sıcaklık, Top-k ve Top-p (nucleus) filtrelemesi ile logits üzerinden token örnekler."""
+    """Sıcaklık, repetition_penalty, Top-k ve Top-p (nucleus) filtrelemesi ile logits üzerinden token örnekler."""
     temp = max(float(temperature), 1e-4)
-    filtered_logits = logits.clone() / temp
+    filtered_logits = logits.clone()
+    if repetition_penalty != 1.0 and generated_ids:
+        for tid in set(generated_ids):
+            if filtered_logits[tid] > 0:
+                filtered_logits[tid] /= repetition_penalty
+            else:
+                filtered_logits[tid] *= repetition_penalty
+    filtered_logits = filtered_logits / temp
 
     # 1. Top-k filtreleme
     if top_k > 0:
@@ -100,10 +111,11 @@ def generate_bpe(
     prompt: str,
     tokenizer,
     device: torch.device,
-    max_new_tokens: int = 60,
-    temperature: float = 0.8,
+    max_new_tokens: int = 512,
+    temperature: float = 0.7,
     top_k: int = 40,
     top_p: float = 0.9,
+    repetition_penalty: float = 1.2,
     block_size: int = 128,
 ) -> str:
     """Byte-Level BPE tokenizer ile sliding window metin üretimi."""
@@ -115,14 +127,15 @@ def generate_bpe(
 
     with torch.no_grad():
         for _ in range(max_new_tokens):
-            if len(current_ids) < block_size:
+            if getattr(model, "is_hybrid_lif_attn", False) or len(current_ids) >= block_size:
+                window_ids = current_ids[-block_size:]
+            else:
                 pad_len = block_size - len(current_ids)
                 window_ids = [pad_id] * pad_len + current_ids
-            else:
-                window_ids = current_ids[-block_size:]
 
             inp = torch.tensor([window_ids], dtype=torch.long, device=device)
-            logits = model(inp, num_steps=block_size)
+            out = model(inp, num_steps=block_size)
+            logits = out[0] if isinstance(out, tuple) else out
 
             last_logits = logits[0, -1, :]
             next_id = sample_token(
@@ -130,6 +143,8 @@ def generate_bpe(
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                repetition_penalty=repetition_penalty,
+                generated_ids=current_ids,
             )
             current_ids.append(next_id)
 
@@ -170,6 +185,8 @@ def generate_char(
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                repetition_penalty=repetition_penalty,
+                generated_ids=current_ids,
             )
             current_ids.append(next_id)
 
@@ -184,6 +201,7 @@ def main():
     parser.add_argument("--temperature", type=float, default=None, help="Örnekleme sıcaklığı")
     parser.add_argument("--top_k", type=int, default=None, help="Top-k")
     parser.add_argument("--top_p", type=float, default=None, help="Top-p")
+    parser.add_argument("--repetition_penalty", type=float, default=1.2, help="Tekrar cezası")
     parser.add_argument("--max_tokens", type=int, default=None, help="Üretilecek token sayısı")
     parser.add_argument("--device", type=str, default="auto", help="Cihaz tercihi (auto, cuda, cpu)")
     args = parser.parse_args()
@@ -223,34 +241,74 @@ def main():
     map_loc = "cpu" if getattr(device, "type", "") == "privateuseone" else device
     checkpoint = torch.load(ckpt_path, map_location=map_loc, weights_only=False)
 
-    is_bpe = checkpoint.get("is_bpe", False) or "bpe" in ckpt_path.name.lower() or "small_lm" in ckpt_path.name.lower() or "stage5" in ckpt_path.name.lower()
-    vocab_size = checkpoint.get("vocab_size", 8192 if is_bpe else 460)
+    is_hybrid_v2 = (
+        cfg.get("model", {}).get("name") == "hybrid_lif_attn_v2"
+        or "stage9" in ckpt_path.name.lower()
+    )
+    is_hybrid = (
+        is_hybrid_v2
+        or cfg.get("model", {}).get("name") == "hybrid_lif_attn"
+        or "hybrid" in ckpt_path.name.lower()
+    )
+    is_bpe = (
+        is_hybrid
+        or checkpoint.get("is_bpe", False)
+        or "bpe" in ckpt_path.name.lower()
+        or "small_lm" in ckpt_path.name.lower()
+        or "stage5" in ckpt_path.name.lower()
+    )
+    vocab_size = checkpoint.get("vocab_size", 16384 if is_hybrid else (8192 if is_bpe else 460))
     embed_dim = checkpoint.get("embed_dim", 512 if is_bpe else 128)
     hidden_size = checkpoint.get("hidden_size", 1024 if is_bpe else 256)
     beta = checkpoint.get("beta", 0.9)
 
     block_size = int(cfg.get("data", {}).get("block_size", 128 if is_bpe else 32))
-    temperature = args.temperature or float(cfg.get("generation", {}).get("temperature", 0.8))
+    temperature = args.temperature or float(cfg.get("generation", {}).get("temperature", 0.7))
     top_k = args.top_k or int(cfg.get("generation", {}).get("top_k", 40))
     top_p = args.top_p or float(cfg.get("generation", {}).get("top_p", 0.9))
-    max_new_tokens = args.max_tokens or int(cfg.get("generation", {}).get("max_new_tokens", 60))
+    max_new_tokens = args.max_tokens or int(cfg.get("generation", {}).get("max_new_tokens", 512))
 
     if is_bpe:
         from tokenizers import Tokenizer
-        if vocab_size == 16384 or "stage5" in ckpt_path.name.lower():
+        if vocab_size == 16384 or is_hybrid or "stage5" in ckpt_path.name.lower():
             tokenizer_path = data_dir / "tokenizer_bpe_v2.json"
         else:
             tokenizer_path = data_dir / "tokenizer_bpe.json"
         tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        tie_weights = checkpoint.get("tie_weights", embed_dim == hidden_size)
-        model = BpeSNNLM(
-            vocab_size=vocab_size,
-            embed_dim=embed_dim,
-            hidden_size=hidden_size,
-            beta=beta,
-            tie_weights=tie_weights,
-            use_cython=(getattr(device, "type", "") == "cpu"),
-        ).to(device)
+        if is_hybrid_v2:
+            mcfg = cfg.get("model", {})
+            model = HybridLIFTransformerV2(
+                vocab_size=vocab_size,
+                embed_dim=embed_dim,
+                num_blocks=int(mcfg.get("num_blocks", 10)),
+                num_heads=int(mcfg.get("num_heads", 12)),
+                ffn_hidden=int(mcfg.get("ffn_hidden", 3072)),
+                max_seq=int(mcfg.get("max_seq", block_size)),
+                beta=float(mcfg.get("beta", beta)),
+                threshold=float(mcfg.get("threshold", checkpoint.get("threshold", 0.5))),
+            ).to(device)
+        elif is_hybrid:
+            mcfg = cfg.get("model", {})
+            model = HybridLIFTransformerLM(
+                vocab_size=vocab_size,
+                embed_dim=embed_dim,
+                num_blocks=int(mcfg.get("num_blocks", 8)),
+                num_heads=int(mcfg.get("num_heads", 12)),
+                ffn_hidden=int(mcfg.get("ffn_hidden", 3072)),
+                max_seq=int(mcfg.get("max_seq", block_size)),
+                beta=float(mcfg.get("beta", beta)),
+                threshold=float(mcfg.get("threshold", checkpoint.get("threshold", 0.5))),
+            ).to(device)
+        else:
+            tie_weights = checkpoint.get("tie_weights", embed_dim == hidden_size)
+            model = BpeSNNLM(
+                vocab_size=vocab_size,
+                embed_dim=embed_dim,
+                hidden_size=hidden_size,
+                beta=beta,
+                tie_weights=tie_weights,
+                use_cython=(getattr(device, "type", "") == "cpu"),
+            ).to(device)
     else:
         charset_path = data_dir / "charset.json"
         stoi, itos = load_charset(charset_path)
@@ -261,7 +319,7 @@ def main():
             beta=beta,
         ).to(device)
 
-    model.load_state_dict(checkpoint["model_state_dict"], strict=False)
+    model.load_state_dict(checkpoint["model_state_dict"], strict=is_hybrid)
     model.eval()
 
     if args.prompt:
@@ -291,6 +349,7 @@ def main():
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                repetition_penalty=args.repetition_penalty,
                 block_size=block_size,
             )
         else:
@@ -304,6 +363,7 @@ def main():
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
+                repetition_penalty=args.repetition_penalty,
                 block_size=block_size,
             )
         print(f"Çıktı (Üretim) :\n{out}")

@@ -95,7 +95,10 @@ def main():
     )
     model_name = cfg.get("model", {}).get("name", "")
     cfg_path_str = str(args.config or "")
-    if model_name == "hybrid_lif_attn" or "hybrid" in cfg_path_str or "stage8" in cfg_path_str:
+    if model_name == "hybrid_lif_attn_v2" or "stage9" in cfg_path_str:
+        prefix = "stage9_hybrid_100m"
+        stage_title = "Aşama 9: 107M Hibrit LIF + Attention v2 (RoPE + Float FFN + Weight Tying)"
+    elif model_name == "hybrid_lif_attn" or "hybrid" in cfg_path_str or "stage8" in cfg_path_str:
         prefix = "stage8_hybrid_100m"
         stage_title = "Aşama 8: 100M Hibrit LIF + Attention (Float QK, Spike V)"
     elif model_name == "spike_transformer" or "spike_transformer" in cfg_path_str:
@@ -329,7 +332,23 @@ def main():
     if getattr(device, "type", "") in ("tpu", "privateuseone", "cuda"):
         use_cython = False
 
-    if model_name == "hybrid_lif_attn":
+    if model_name == "hybrid_lif_attn_v2":
+        from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
+        num_blocks = int(cfg.get("model", {}).get("num_blocks", 10))
+        num_heads = int(cfg.get("model", {}).get("num_heads", 12))
+        ffn_hidden = int(cfg.get("model", {}).get("ffn_hidden", 3072))
+        max_seq = int(cfg.get("model", {}).get("max_seq", block_size))
+        model = HybridLIFTransformerV2(
+            vocab_size=vocab_size,
+            embed_dim=embed_dim,
+            num_blocks=num_blocks,
+            num_heads=num_heads,
+            ffn_hidden=ffn_hidden,
+            max_seq=max_seq,
+            beta=beta,
+            threshold=threshold,
+        ).to(device)
+    elif model_name == "hybrid_lif_attn":
         from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
         num_blocks = int(cfg.get("model", {}).get("num_blocks", 8))
         num_heads = int(cfg.get("model", {}).get("num_heads", 8))
