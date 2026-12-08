@@ -8,9 +8,9 @@ Son güncelleme: 8 Aralık 2026. Sıra öncelik sırasıdır.
 - [x] **A2. Başlangıç loss testi.** `tests/test_hybrid_v2.py`.
 - [x] **A3. Dengeli doğrulama seti.** TR / EN / kod için sabit setler (`src/mergen/data/val_sets.py`), loss alan bazında loglanıyor.
 - [x] **A4. Etkin batch.** batch 4 × accumulation 16 = 64 dizi (`grad_accum_steps`).
-- [ ] **A5. Kayıt sıklığı.** Yapıldı: `checkpoint_every: 250` ve `--checkpoint_dir` (Drive). Açık: Colab'da Drive'a gerçekten yazıldığını doğrula.
-- [ ] **A6. Commit + push.** Stage 9 commit'i (c43a340) GitHub'da yok; Colab'ın hangi kodu çalıştırdığı doğrulanmalı.
-- [ ] **A7. Kısa deneme (GPU).** Küçük modelle yerelde eğitim ve devam etme çalıştı. Açık: Colab'da tam modelle 500–1000 adım, loss ve token/sn.
+- [x] **A5. Kayıt sıklığı.** 1000 adımda bir Drive'a yazılıyor (8 Aralık'ta doğrulandı), son 3 kayıt tutuluyor.
+- [x] **A6. Commit + push.** Colab `main` dalını çekiyor.
+- [x] **A7. Kısa deneme.** A100: spike sadeleştirme + `torch.compile` ile 26k → ~107k tok/s ortalama. Stage 9 eğitimi 8 Aralık 2026'da sıfırdan başladı.
 
 ## B. SFT ve sohbetten önce
 
@@ -22,7 +22,7 @@ Son güncelleme: 8 Aralık 2026. Sıra öncelik sırasıdır.
 - [x] **B5. Sohbet arayüzü.** `starlette<1.0` ve gradio şema düzeltmesiyle açılıyor; önceki turları hatırlıyor.
 
 - [x] **B6. Bağlam hafızası** 512 → 4096 token. Kartta bellek/süre ölçümü C5'te.
-- [ ] **B7. Colab scriptleri** (`colab_start`, `colab_keepalive`, `colab_sync`) yazıldı ve sahte yanıtlarla test edildi. Açık: gerçek oturumda dene (önce push gerekli).
+- [x] **B7. Colab scriptleri** gerçek oturumda çalışıyor (`colab_start`, `colab_keepalive`, `colab_sync`).
 - [ ] **B8. Çok turlu SFT verisi.** Model sohbet geçmişini görüyor ama geçmişli örnekle eğitilmedi (B1 ile birlikte).
 
 ## C. Araştırma kararları (rapordaki iddiaları belirler)
