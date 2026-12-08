@@ -23,6 +23,7 @@ from torch.utils.data import DataLoader
 import yaml
 
 from mergen.data.char_dataset import CharDataset, load_charset
+from mergen.data.val_sets import build_val_sets
 from mergen.models.snn_lm import CharSNNLM
 from mergen.models.snn_lm_bpe import BpeSNNLM
 from mergen.training.lm_trainer import (
@@ -83,6 +84,7 @@ def main():
         help="Checkpoint'ten devam et ('auto' veya özel dosya yolu)",
     )
     parser.add_argument("--device", type=str, default=None, help="Cihaz tercihi (cuda, auto, cpu, privateuseone)")
+    parser.add_argument("--checkpoint_dir", type=str, default=None, help="Checkpoint klasörü (ör. Drive bağlama yolu)")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
@@ -95,8 +97,12 @@ def main():
     )
     model_name = cfg.get("model", {}).get("name", "")
     cfg_path_str = str(args.config or "")
-    if model_name == "hybrid_lif_attn_v2" or "stage9" in cfg_path_str:
-        prefix = "stage9_hybrid_100m"
+    if model_name == "hybrid_lif_attn_v2" and not cfg["model"].get("spiking", True):
+        prefix = "stage9_dense_100m"
+        stage_title = "Aşama 9 kontrol: 107M yoğun (dense) Transformer"
+    elif model_name == "hybrid_lif_attn_v2" or "stage9" in cfg_path_str:
+        # "9b": hatalı başlatmayla (ilk loss ~668) üretilmiş stage9 checkpoint'lerinden devam edilmesin.
+        prefix = "stage9b_hybrid_100m"
         stage_title = "Aşama 9: 107M Hibrit LIF + Attention v2 (RoPE + Float FFN + Weight Tying)"
     elif model_name == "hybrid_lif_attn" or "hybrid" in cfg_path_str or "stage8" in cfg_path_str:
         prefix = "stage8_hybrid_100m"
@@ -147,11 +153,12 @@ def main():
         torch.backends.cudnn.allow_tf32 = True
 
     data_dir = Path(cfg.get("paths", {}).get("data_processed", "data/processed"))
-    checkpoints_dir = Path(cfg.get("paths", {}).get("checkpoints", "checkpoints"))
+    checkpoints_dir = Path(args.checkpoint_dir or cfg.get("paths", {}).get("checkpoints", "checkpoints"))
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
 
     block_size = int(cfg.get("data", {}).get("block_size", 128 if is_bpe else 32))
     batch_size = int(cfg.get("data", {}).get("batch_size", 32))
+    grad_accum = max(int(cfg.get("training", {}).get("grad_accum_steps", 1)), 1)
     num_workers = int(cfg.get("data", {}).get("num_workers", 0))
     pin_memory = bool(cfg.get("data", {}).get("pin_memory", False))
 
@@ -321,6 +328,19 @@ def main():
         persistent_workers=(num_workers > 0),
     )
 
+    # Alan bazında sabit doğrulama kümeleri (TR / EN / kod)
+    if is_bpe and cfg.get("data", {}).get("domain_val", False):
+        val_paths = build_val_sets(val_bin, tokenizer, data_dir, window=block_size)
+        val_loader = {
+            name: DataLoader(
+                CharDataset(path, block_size=block_size, stride=block_size, use_streaming=use_streaming),
+                batch_size=batch_size,
+                shuffle=False,
+            )
+            for name, path in val_paths.items()
+        }
+        logger.info(f"Alan bazında doğrulama: {', '.join(val_loader)}")
+
     # Model oluştur
     tie_weights = bool(cfg.get("model", {}).get("tie_weights", True if embed_dim == hidden_size else False))
     use_cython_cfg = cfg.get("model", {}).get("use_cython")
@@ -347,6 +367,8 @@ def main():
             max_seq=max_seq,
             beta=beta,
             threshold=threshold,
+            spiking=bool(cfg.get("model", {}).get("spiking", True)),
+            membrane_beta=float(cfg.get("model", {}).get("membrane_beta", 0.0)),
         ).to(device)
     elif model_name == "hybrid_lif_attn":
         from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
@@ -460,7 +482,7 @@ def main():
         )
 
     # Öğrenme Oranı Planlayıcısı (Warmup + Cosine Decay)
-    steps_per_epoch = max_steps_per_epoch if max_steps_per_epoch is not None else len(train_loader)
+    steps_per_epoch = max_steps_per_epoch if max_steps_per_epoch is not None else len(train_loader) // grad_accum
     total_training_steps = max(epochs * steps_per_epoch, 1)
 
     scheduler = get_cosine_schedule_with_warmup(
@@ -522,7 +544,9 @@ def main():
                 else:
                     model.load_state_dict(ckpt_data["model_state_dict"], strict=False)
                     ckpt_batch_size = ckpt_data.get("batch_size")
-                    batch_changed = ckpt_batch_size is not None and int(ckpt_batch_size) != batch_size
+                    batch_changed = ckpt_batch_size is not None and (
+                        int(ckpt_batch_size) * int(ckpt_data.get("grad_accum", 1)) != batch_size * grad_accum
+                    )
                     if batch_changed:
                         logger.warning(
                             f"Batch boyutu değişti ({ckpt_batch_size} -> {batch_size}); optimizer ve scheduler state atlanıyor."
@@ -536,7 +560,7 @@ def main():
                         torch.set_rng_state(rng_s.cpu() if hasattr(rng_s, "cpu") else rng_s)
 
                     # Token ve adım/epoch hesaplama
-                    tokens_per_step = max(batch_size * block_size, 1)
+                    tokens_per_step = max(batch_size * block_size * grad_accum, 1)
                     if "tokens_seen" in ckpt_data and ckpt_data["tokens_seen"] is not None:
                         tokens_seen = int(ckpt_data["tokens_seen"])
                         global_step = tokens_seen // tokens_per_step
@@ -583,6 +607,7 @@ def main():
         logger.info(f"--- Epoch {epoch + 1}/{epochs} Başladı (Başlangıç Adımı: {current_start_step}/{steps_per_epoch}) ---")
         t0 = time.time()
 
+        best_tracker = {"best_val_loss": best_val_loss}
         train_loss, train_bpb, train_elapsed, step_avg_sec, early_stopped, steps_done = train_epoch_lm(
             model=model,
             loader=train_loader,
@@ -612,16 +637,19 @@ def main():
             val_max_steps=val_max_steps,
             tokens_seen_offset=tokens_seen,
             batch_size=batch_size,
+            grad_accum=grad_accum,
+            best_tracker=best_tracker,
         )
         global_step += steps_done
-        tokens_seen += steps_done * batch_size * block_size
+        tokens_seen += steps_done * batch_size * block_size * grad_accum
+        best_val_loss = best_tracker["best_val_loss"]
 
         val_loss, val_bpb, val_elapsed = eval_epoch_lm(
             model=model,
             loader=val_loader,
             device=device,
             num_steps=num_steps,
-            max_steps=max_steps_per_epoch,
+            max_steps=val_max_steps,
             chars_per_token=chars_per_token,
             amp_dtype=amp_dtype,
         )
@@ -651,6 +679,7 @@ def main():
             "step": global_step,
             "tokens_seen": tokens_seen,
             "batch_size": batch_size,
+            "grad_accum": grad_accum,
             "block_size": block_size,
             "model_state_dict": cpu_model_state,
             "optimizer_state_dict": optimizer.state_dict(),
@@ -665,6 +694,11 @@ def main():
             "beta": beta,
             "threshold": threshold,
             "is_bpe": is_bpe,
+            "num_blocks": getattr(model, "num_blocks", None),
+            "num_heads": getattr(model, "num_heads", None),
+            "spiking": getattr(model, "spiking", True),
+            "membrane_beta": getattr(model, "membrane_beta", 0.0),
+            "max_seq": getattr(model, "max_seq", None),
             "tie_weights": getattr(model, "tie_weights", False),
         }
         torch.save(ckpt_payload, ckpt_path)
@@ -677,6 +711,7 @@ def main():
             "step": global_step,
             "tokens_seen": tokens_seen,
             "batch_size": batch_size,
+            "grad_accum": grad_accum,
             "block_size": block_size,
             "model_state_dict": cpu_model_state,
             "val_loss": val_loss,
@@ -687,6 +722,11 @@ def main():
             "beta": beta,
             "threshold": threshold,
             "is_bpe": is_bpe,
+            "num_blocks": getattr(model, "num_blocks", None),
+            "num_heads": getattr(model, "num_heads", None),
+            "spiking": getattr(model, "spiking", True),
+            "membrane_beta": getattr(model, "membrane_beta", 0.0),
+            "max_seq": getattr(model, "max_seq", None),
             "tie_weights": getattr(model, "tie_weights", False),
         }, epoch_weights_path)
         logger.info(f"Hafif ağırlık kaydedildi: {epoch_weights_path}")
@@ -710,6 +750,7 @@ def main():
             "step": global_step,
             "tokens_seen": tokens_seen,
             "batch_size": batch_size,
+            "grad_accum": grad_accum,
             "block_size": block_size,
             "model_state_dict": cpu_model_state,
             "optimizer_state_dict": optimizer.state_dict(),
@@ -721,6 +762,11 @@ def main():
             "beta": beta,
             "threshold": threshold,
             "is_bpe": is_bpe,
+            "num_blocks": getattr(model, "num_blocks", None),
+            "num_heads": getattr(model, "num_heads", None),
+            "spiking": getattr(model, "spiking", True),
+            "membrane_beta": getattr(model, "membrane_beta", 0.0),
+            "max_seq": getattr(model, "max_seq", None),
         },
         final_ckpt_path,
     )

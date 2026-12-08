@@ -43,6 +43,11 @@ def _build_model_metadata(model: torch.nn.Module, is_bpe: bool) -> dict:
         "beta": getattr(underlying, "beta", 0.9),
         "threshold": getattr(underlying, "threshold", 1.0),
         "is_bpe": is_bpe,
+        "num_blocks": getattr(underlying, "num_blocks", None),
+        "num_heads": getattr(underlying, "num_heads", None),
+        "spiking": getattr(underlying, "spiking", True),
+        "membrane_beta": getattr(underlying, "membrane_beta", 0.0),
+        "max_seq": getattr(underlying, "max_seq", None),
     }
 
 
@@ -75,6 +80,8 @@ def train_epoch_lm(
     val_max_steps: int = 100,
     tokens_seen_offset: int = 0,
     batch_size: int = 8,
+    grad_accum: int = 1,
+    best_tracker: Optional[dict] = None,
 ) -> Tuple[float, float, float, float, bool, int]:
     """SNN Dil Modeli için 1 epoch eğitim adımı.
 
@@ -88,7 +95,12 @@ def train_epoch_lm(
     t_start = time.time()
     t_last_log = t_start
 
-    total_steps = max_steps or len(loader)
+    grad_accum = max(int(grad_accum), 1)
+    total_steps = max_steps or len(loader) // grad_accum
+    micro_count = 0
+    micro_loss = 0.0
+    micro_tokens = 0
+    optimizer.zero_grad(set_to_none=True)
     best_loss_window = float("inf")
     steps_without_improvement = 0
     early_stopped = False
@@ -106,7 +118,7 @@ def train_epoch_lm(
     use_scaler = scaler is not None and scaler.is_enabled()
 
     for i, (x, y) in enumerate(loader):
-        if i < start_step_in_epoch:
+        if i < start_step_in_epoch * grad_accum:
             continue
 
         x = x.to(device, non_blocking=non_blocking)
@@ -164,26 +176,35 @@ def train_epoch_lm(
         else:
             loss = ce_loss
 
-        optimizer.zero_grad(set_to_none=True)
+        # Gradient accumulation: grad_accum mikro batch -> tek optimizer adımı
         if use_scaler:
-            scaler.scale(loss).backward()
-            if clip_grad_norm is not None and clip_grad_norm > 0:
-                scaler.unscale_(optimizer)
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=clip_grad_norm)
+            scaler.scale(loss / grad_accum).backward()
+        else:
+            (loss / grad_accum).backward()
+        micro_count += 1
+        micro_loss += loss.item()
+        micro_tokens += target.numel()
+        if micro_count < grad_accum:
+            continue
+
+        # Gradient Clipping (surrogate gradient patlamalarını önler)
+        if use_scaler:
+            scaler.unscale_(optimizer)
+        if clip_grad_norm is not None and clip_grad_norm > 0:
+            torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=clip_grad_norm)
+        if use_scaler:
             scaler.step(optimizer)
             scaler.update()
         else:
-            loss.backward()
-            # Gradient Clipping (surrogate gradient patlamalarını önler)
-            if clip_grad_norm is not None and clip_grad_norm > 0:
-                torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=clip_grad_norm)
             optimizer.step()
+        optimizer.zero_grad(set_to_none=True)
 
         if scheduler is not None:
             scheduler.step()
 
-        tokens_in_batch = target.numel()
-        batch_loss = loss.item()
+        tokens_in_batch = micro_tokens
+        batch_loss = micro_loss / micro_count
+        micro_count, micro_loss, micro_tokens = 0, 0.0, 0
         total_loss += batch_loss * tokens_in_batch
         total_tokens += tokens_in_batch
         interval_tokens += tokens_in_batch
@@ -214,6 +235,8 @@ def train_epoch_lm(
             )
             if is_best:
                 best_val_loss = val_loss
+                if best_tracker is not None:
+                    best_tracker["best_val_loss"] = val_loss
                 if checkpoint_dir:
                     cpu_model_state = {k: v.detach().cpu() for k, v in underlying.state_dict().items()}
                     best_path = Path(checkpoint_dir) / f"{checkpoint_prefix}_best.pt"
@@ -221,6 +244,7 @@ def train_epoch_lm(
                         "step": global_step,
                         "tokens_seen": tokens_seen,
                         "batch_size": batch_size,
+                        "grad_accum": grad_accum,
                         "block_size": num_steps,
                         "epoch": epoch_idx + 1,
                         "model_state_dict": cpu_model_state,
@@ -241,6 +265,7 @@ def train_epoch_lm(
                     "step": global_step,
                     "tokens_seen": tokens_seen,
                     "batch_size": batch_size,
+                    "grad_accum": grad_accum,
                     "block_size": num_steps,
                     "epoch": epoch_idx + 1,
                     "model_state_dict": cpu_model_state,
@@ -260,6 +285,7 @@ def train_epoch_lm(
                     "step": global_step,
                     "tokens_seen": tokens_seen,
                     "batch_size": batch_size,
+                    "grad_accum": grad_accum,
                     "block_size": num_steps,
                     "epoch": epoch_idx + 1,
                     "model_state_dict": cpu_model_state,
@@ -279,10 +305,12 @@ def train_epoch_lm(
             if len(step_files) > 3:
                 for old_f in step_files[:-3]:
                     try:
-                        old_f.unlink()
                         w_old = Path(checkpoint_dir) / f"{old_f.stem}_weights.pt"
-                        if w_old.exists():
-                            w_old.unlink()
+                        for stale in (old_f, w_old):
+                            if stale.exists():
+                                # Drive'da silinen dosya çöpte kota tutar; önce boşalt
+                                stale.write_bytes(b"")
+                                stale.unlink()
                     except OSError:
                         pass
 
@@ -368,8 +396,23 @@ def eval_epoch_lm(
 ) -> Tuple[float, float, float]:
     """SNN Dil Modeli için 1 epoch değerlendirme adımı.
 
+    loader bir sözlükse ({"tr": ..., "code": ...}) her alan ayrı ölçülüp loglanır
+    ve dönen kayıp alanların eşit ağırlıklı ortalamasıdır.
+
     Dönen: (avg_loss, avg_bpb, elapsed_sec)
     """
+    if isinstance(loader, dict):
+        results = {
+            name: eval_epoch_lm(model, sub_loader, device, num_steps, max_steps, chars_per_token, amp_dtype)
+            for name, sub_loader in loader.items()
+        }
+        logger.info("VAL alanlar | " + " | ".join(f"{n}={r[0]:.4f}" for n, r in results.items()))
+        count = len(results)
+        return (
+            sum(r[0] for r in results.values()) / count,
+            sum(r[1] for r in results.values()) / count,
+            sum(r[2] for r in results.values()),
+        )
     model.eval()
     total_loss = 0.0
     total_tokens = 0

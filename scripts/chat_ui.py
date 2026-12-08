@@ -1,100 +1,79 @@
-"""Mergen-SNN — Gradio Tabanlı Chat UI.
+"""Mergen-SNN — Gradio Tabanlı Chat UI (hibrit modeller).
 
-CS odaklı SNN dil modeli için interaktif arayüz.
-Metrikler (süre, loss, PPL, BPB, spike ratio, güven, token sayısı) her mesaj altında görüntülenir.
+Kullanım:  python scripts/chat_ui.py [--checkpoint yol]
+Her yanıtın altında süre, token sayısı ve hız gösterilir.
 """
 
+import argparse
 from pathlib import Path
 import sys
 import time
 
-import gradio as gr
-import torch
+repo_root = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(repo_root / "src"))
+sys.path.insert(0, str(repo_root / "scripts"))
+
 from tokenizers import Tokenizer
 
-from mergen.models.snn_lm_bpe import BpeSNNLM
+from generate import generate_bpe
+from mergen.models.loader import load_hybrid
 
-# Windows Unicode konsol uyumluluğu
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-SYSTEM_PROMPT = "Sen Mergen'sin. Bilgisayar bilimi uzmanısın. CS dışı konularda kibarca reddet."
-TOKENIZER_PATH = Path("data/processed/tokenizer_bpe.json")
-CHECKPOINT_PATH = Path("checkpoints/mergen_sft.pt")
-FALLBACK_CHECKPOINT = Path("checkpoints/bpe_lm_best.pt")
-
-# Tokenizer ve model yükleme
-print("Tokenizer yükleniyor...")
-tokenizer = Tokenizer.from_file(str(TOKENIZER_PATH))
-
-ckpt_to_load = CHECKPOINT_PATH if CHECKPOINT_PATH.exists() else FALLBACK_CHECKPOINT
-print(f"Model yükleniyor: {ckpt_to_load}...")
-checkpoint = torch.load(ckpt_to_load, map_location="cpu", weights_only=False)
-
-vocab_size = checkpoint.get("vocab_size", 8196)
-embed_dim = checkpoint.get("embed_dim", 384)
-hidden_size = checkpoint.get("hidden_size", 384)
-beta = checkpoint.get("beta", 0.9)
-
-model = BpeSNNLM(
-    vocab_size=vocab_size,
-    embed_dim=embed_dim,
-    hidden_size=hidden_size,
-    beta=beta,
-    tie_weights=False,
-)
-model.load_state_dict(checkpoint["model_state_dict"])
-model.eval()
-print(f"Model hazır! Toplam parametre: {sum(p.numel() for p in model.parameters()):,}")
+TOKENIZER_PATH = repo_root / "data/processed/tokenizer_bpe_v2.json"
+STATS_MARK = "\n\n---\n⏱️ "
+CANDIDATES = ("stage9b_hybrid_100m_sft.pt", "stage8_hybrid_100m_sft.pt")
 
 
-def generate_response(message: str, history=None, temperature: float = 0.8) -> str:
-    """Kullanıcı mesajına SNN modeli ile yanıt üretir ve altına metrik kartını ekler."""
-    if not message or not message.strip():
-        return "Lütfen bir soru veya komut girin."
+def find_checkpoint() -> Path:
+    for name in CANDIDATES:
+        path = repo_root / "checkpoints" / name
+        if path.exists():
+            return path
+    raise FileNotFoundError(f"checkpoints/ altında şunlardan biri yok: {', '.join(CANDIDATES)}")
 
-    start = time.time()
 
-    # Format: <|system|>{system}<|end|><|user|>{user}<|end|><|assistant|>
-    prompt_str = f"<|system|>{SYSTEM_PROMPT}<|end|><|user|>{message.strip()}<|end|><|assistant|>"
-    tokens = tokenizer.encode(prompt_str)
+def main():
+    parser = argparse.ArgumentParser(description="Mergen-SNN sohbet arayüzü")
+    parser.add_argument("--checkpoint", type=Path, default=None)
+    args = parser.parse_args()
 
-    # Model çıkarımı ve metrik hesaplama
-    output, metrics = model.generate_with_metrics(
-        tokens,
-        max_new_tokens=100,
-        temperature=temperature,
-        top_k=40,
-        top_p=0.9,
-        end_token_id=8195,
+    import gradio as gr
+    import gradio_client.utils as client_utils
+
+    # gradio 4.44 + yeni pydantic: şemadaki bool değerler arayüzü çökertiyor.
+    original = client_utils._json_schema_to_python_type
+    client_utils._json_schema_to_python_type = (
+        lambda schema, defs=None: "Any" if isinstance(schema, bool) else original(schema, defs)
     )
-    elapsed = (time.time() - start) * 1000
 
-    response = tokenizer.decode(output).strip()
-    if not response:
-        response = "(Boş yanıt)"
+    path = args.checkpoint or find_checkpoint()
+    print(f"Model yükleniyor: {path}")
+    tokenizer = Tokenizer.from_file(str(TOKENIZER_PATH))
+    model, _ = load_hybrid(path)
+    print(f"Model hazır: {sum(p.numel() for p in model.parameters()):,} parametre")
 
-    # Metrik formatı
-    metrics_text = f"""
+    def respond(message: str, history=None) -> str:
+        if not message or not message.strip():
+            return "Lütfen bir soru veya komut girin."
+        start = time.time()
+        turns = [(u, a.split(STATS_MARK)[0]) for u, a in (history or []) if u and a]
+        answer = generate_bpe(
+            model, message, tokenizer, device="cpu",
+            max_new_tokens=1024, temperature=0.7, block_size=model.max_seq, chat=True, history=turns,
+        ).strip()
+        elapsed = time.time() - start
+        count = len(tokenizer.encode(answer).ids)
+        return f"{answer or '(Boş yanıt)'}{STATS_MARK}{elapsed:.1f}s | 🔢 {count} token | {count / max(elapsed, 1e-6):.1f} token/s"
 
----
-⏱️ Süre: {elapsed:.0f}ms | 📊 Loss: {metrics['loss']:.3f} | PPL: {metrics['ppl']:.1f} | BPB: {metrics['bpb']:.3f}
-🧠 Spike: {metrics['spike_ratio']*100:.0f}% | 🎯 Güven: {metrics['confidence']*100:.0f}% | 🔢 Token: {metrics['n_tokens']}"""
-
-    return response + metrics_text
-
-
-def create_demo():
-    demo = gr.ChatInterface(
-        fn=generate_response,
+    gr.ChatInterface(
+        fn=respond,
         title="Mergen-SNN Chat",
-        description="CS odaklı SNN dil modeli. Metrikler her mesaj altında görünür.",
-        examples=["Merhaba", "Python'da liste nedir?", "Hava nasıl?", "def train("],
-    )
-    return demo
+        description=f"Model: {path.name}",
+        examples=["Merhaba", "Python'da liste nedir?", "def train("],
+    ).launch(server_name="127.0.0.1", server_port=7860)
 
 
 if __name__ == "__main__":
-    demo = create_demo()
-    print("Gradio sunucusu başlatılıyor: http://127.0.0.1:7860")
-    demo.launch(server_name="127.0.0.1", server_port=7860)
+    main()

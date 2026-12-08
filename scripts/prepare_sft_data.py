@@ -22,6 +22,8 @@ if str(repo_root / "src") not in sys.path:
 import numpy as np
 from tokenizers import Tokenizer
 
+from mergen.data.chat_format import END_TOKEN, SYSTEM_PROMPT, build_prompt, end_token_id
+
 # Windows Unicode uyumluluğu
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -31,7 +33,7 @@ def prepare_sft_data(
     jsonl_path: Path = Path("data/sft/train.jsonl"),
     tokenizer_path: Path = None,
     output_dir: Path = Path("data/sft"),
-    max_seq_len: int = 256,
+    max_seq_len: int = 512,
 ):
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -49,26 +51,8 @@ def prepare_sft_data(
     print(f"Tokenizer yükleniyor: {tokenizer_path}")
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
 
-    # Tokenizer özel token kimlikleri (v2 vs v1)
-    pad_id = tokenizer.token_to_id("<pad>") or 1
-
-    if tokenizer.token_to_id("<system>") is not None:
-        system_tok = "<system>"
-        user_tok = "<user>"
-        asst_tok = "<assistant>"
-        end_tok = "<endoftext>" if tokenizer.token_to_id("<endoftext>") is not None else "<end>"
-    elif tokenizer.token_to_id("<|system|>") is not None:
-        system_tok = "<|system|>"
-        user_tok = "<|user|>"
-        asst_tok = "<|assistant|>"
-        end_tok = "<|end|>"
-    else:
-        system_tok = "<system>"
-        user_tok = "<user>"
-        asst_tok = "<assistant>"
-        end_tok = "<endoftext>"
-
-    print(f"Kullanılan chat tokenları: {system_tok}, {user_tok}, {asst_tok}, {end_tok}")
+    pad_id = tokenizer.token_to_id("<pad>")
+    end_token_id(tokenizer)  # tokenizer sohbet formatını destekliyor mu?
 
     samples_input_ids = []
     samples_loss_masks = []
@@ -80,16 +64,18 @@ def prepare_sft_data(
     with open(jsonl_path, "r", encoding="utf-8") as f:
         lines = [json.loads(line) for line in f if line.strip()]
 
-    print(f"Toplam {len(lines)} örnek işleniyor...")
+    unique = len({(x.get("user", "").strip(), x.get("assistant", "").strip()) for x in lines})
+    print(f"Toplam {len(lines)} örnek işleniyor ({unique} benzersiz soru-cevap)...")
+    if unique < len(lines) * 0.9:
+        print(f"UYARI: satırların yalnızca %{100 * unique / len(lines):.1f}'i benzersiz; model ezberler.")
 
     for i, item in enumerate(lines):
         system_text = item.get("system", "").strip()
         user_text = item.get("user", "").strip()
         asst_text = item.get("assistant", "").strip()
 
-        prefix_str = f"{system_tok}{system_text}{end_tok}{user_tok}{user_text}{end_tok}{asst_tok}"
-        asst_str = f"{asst_text}{end_tok}"
-        full_str = f"{prefix_str}{asst_str}"
+        prefix_str = build_prompt(user_text, system_text or SYSTEM_PROMPT)
+        full_str = f"{prefix_str}{asst_text}{END_TOKEN}"
 
         p_ids = tokenizer.encode(prefix_str).ids
         f_ids = tokenizer.encode(full_str).ids
@@ -129,6 +115,7 @@ def prepare_sft_data(
 
     meta = {
         "num_samples": len(lines),
+        "unique_samples": unique,
         "max_seq_len": max_seq_len,
         "input_bin": str(train_bin_path.name),
         "mask_bin": str(mask_bin_path.name),
@@ -161,7 +148,7 @@ def main():
     parser.add_argument("--jsonl", type=str, default="data/sft/train.jsonl", help="Girdi train.jsonl yolu")
     parser.add_argument("--tokenizer", type=str, default=None, help="Tokenizer yolu")
     parser.add_argument("--output_dir", type=str, default="data/sft", help="Çıktı dizini")
-    parser.add_argument("--max_seq_len", type=int, default=256, help="Maksimum dizi uzunluğu")
+    parser.add_argument("--max_seq_len", type=int, default=512, help="Maksimum dizi uzunluğu")
     args = parser.parse_args()
 
     tok_path = Path(args.tokenizer) if args.tokenizer else None

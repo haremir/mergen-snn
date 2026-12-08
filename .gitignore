@@ -65,3 +65,14 @@ runs/
 
 # Ensure uv.lock is committed
 !uv.lock
+
+# Oturum bilgisi ve gecici yukleme parcalari
+scripts/.google_auth_state.json
+data/temp_upload_chunk.*
+
+# Herkese acik depoya gitmemeli (kisisel / gecici)
+docs/bap/
+a.pdf
+.agent/
+mergen-snn/
+scripts/colab_stage8_orchestrator.py

@@ -46,11 +46,33 @@ def apply_rotary_pos_emb(
     return q_rot, k_rot
 
 
+def leaky_integrate(x: torch.Tensor, beta: float, state: Optional[torch.Tensor] = None):
+    """Zar potansiyelini token ekseninde taşır: u_t = beta * u_{t-1} + x_t (sıfırlama yok).
+
+    state=None ise tüm dizi paralel hesaplanır (pencere her adımda ikiye katlanır);
+    state verilirse tek token'lık üretim adımıdır.
+    Dönen: (u (B, T, H), son konumun zarı (B, 1, H)); beta=0 ise zar tutulmaz.
+    """
+    if beta == 0.0:
+        return x, None
+    u = x.float()
+    if state is not None:
+        u = u + beta * state
+    else:
+        shift = 1
+        while shift < u.size(1) and beta ** shift > 1e-7:
+            u = u + (beta ** shift) * F.pad(u[:, :-shift], (0, 0, shift, 0))
+            shift *= 2
+    return u, u[:, -1:]
+
+
 class HybridSelfAttentionV2(nn.Module):
     """RoPE destekli Hibrit Self-Attention (Float Q, K + Spike V)."""
 
-    def __init__(self, dim: int, num_heads: int = 12, beta: float = 0.9, threshold: float = 0.5):
+    def __init__(self, dim: int, num_heads: int = 12, beta: float = 0.9, threshold: float = 0.5, spiking: bool = True, membrane_beta: float = 0.0):
         super().__init__()
+        self.spiking = spiking
+        self.membrane_beta = membrane_beta
         assert dim % num_heads == 0, f"dim ({dim}) must be divisible by num_heads ({num_heads})"
         self.dim = dim
         self.num_heads = num_heads
@@ -70,20 +92,33 @@ class HybridSelfAttentionV2(nn.Module):
         mem_states: Dict[str, torch.Tensor],
         cos: torch.Tensor,
         sin: torch.Tensor,
-    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
+        past: Optional[tuple] = None,
+        use_cache: bool = False,
+    ) -> Tuple[torch.Tensor, Dict[str, torch.Tensor], Optional[tuple]]:
         B, T, D = x.shape
         q = self.wq(x).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
         k = self.wk(x).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
         q, k = apply_rotary_pos_emb(q, k, cos, sin)
 
-        v, mem_v = self.lif_v(self.wv(x), mem_states["v"])
-        v_heads = v.view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
+        membrane = None
+        if self.spiking:
+            u, membrane = leaky_integrate(self.wv(x), self.membrane_beta, None if past is None else past[2])
+            v, mem_v = self.lif_v(u, mem_states["v"])
+        else:  # yoğun (dense) kontrol modeli
+            v, mem_v = self.wv(x), mem_states["v"]
+        v_heads = v.view(B, T, self.num_heads, self.head_dim).transpose(1, 2).to(q.dtype)
 
-        out = F.scaled_dot_product_attention(q, k, v_heads.to(q.dtype), is_causal=True)
+        if past is not None:
+            assert T == 1, "KV cache ile yalnızca tek token eklenebilir"
+            k = torch.cat([past[0], k], dim=2)
+            v_heads = torch.cat([past[1], v_heads], dim=2)
+        present = (k, v_heads, membrane) if use_cache else None
+
+        out = F.scaled_dot_product_attention(q, k, v_heads, is_causal=past is None)
         out = self.wo(out.transpose(1, 2).contiguous().view(B, T, D))
 
         self.last_spk_rate = (v > 0).float().mean().detach()
-        return out, {"v": mem_v}
+        return out, {"v": mem_v}, present
 
     def init_mems(self, batch: int, device: torch.device) -> Dict[str, torch.Tensor]:
         return {"v": self.lif_v.init_leaky()}
@@ -92,8 +127,10 @@ class HybridSelfAttentionV2(nn.Module):
 class SpikingFFNV2(nn.Module):
     """Spiking SwiGLU FFN: ara katmanlarda LIF spike, çıkışta sürekli float (lif3 kaldırıldı)."""
 
-    def __init__(self, dim: int, hidden: int, beta: float = 0.9, threshold: float = 0.5):
+    def __init__(self, dim: int, hidden: int, beta: float = 0.9, threshold: float = 0.5, spiking: bool = True, membrane_beta: float = 0.0):
         super().__init__()
+        self.spiking = spiking
+        self.membrane_beta = membrane_beta
         self.w1 = nn.Linear(dim, hidden, bias=False)
         self.w2 = nn.Linear(dim, hidden, bias=False)
         self.w3 = nn.Linear(hidden, dim, bias=False)
@@ -103,16 +140,24 @@ class SpikingFFNV2(nn.Module):
 
         self.register_buffer("last_spk_rate", torch.tensor(0.0), persistent=False)
 
-    def forward(self, x: torch.Tensor, mems: Dict[str, torch.Tensor]) -> Tuple[torch.Tensor, Dict[str, torch.Tensor]]:
-        a, m1 = self.lif1(self.w1(x), mems["1"])
-        b, m2 = self.lif2(self.w2(x), mems["2"])
+    def forward(self, x: torch.Tensor, mems: Dict[str, torch.Tensor], past: tuple = (None, None)):
+        membranes = (None, None)
+        if self.spiking:
+            u1, s1 = leaky_integrate(self.w1(x), self.membrane_beta, past[0])
+            u2, s2 = leaky_integrate(self.w2(x), self.membrane_beta, past[1])
+            a, m1 = self.lif1(u1, mems["1"])
+            b, m2 = self.lif2(u2, mems["2"])
+            membranes = (s1, s2)
+        else:  # standart SwiGLU
+            a, m1 = F.silu(self.w1(x)), mems["1"]
+            b, m2 = self.w2(x), mems["2"]
         h = a * b
         out = self.w3(h)  # Sürekli float çıkış (residual darboğazı yok)
 
         spk_a = (a > 0).float().mean()
         spk_b = (b > 0).float().mean()
         self.last_spk_rate = ((spk_a + spk_b) / 2.0).detach()
-        return out, {"1": m1, "2": m2}
+        return out, {"1": m1, "2": m2}, membranes
 
     def init_mems(self, batch: int, device: torch.device) -> Dict[str, torch.Tensor]:
         return {"1": self.lif1.init_leaky(), "2": self.lif2.init_leaky()}
@@ -121,13 +166,13 @@ class SpikingFFNV2(nn.Module):
 class HybridTransformerBlockV2(nn.Module):
     """Pre-LayerNorm ve Residual bağlantılı Hibrit Transformer Bloğu v2."""
 
-    def __init__(self, dim: int, num_heads: int = 12, ffn_hidden: Optional[int] = None, beta: float = 0.9, threshold: float = 0.5):
+    def __init__(self, dim: int, num_heads: int = 12, ffn_hidden: Optional[int] = None, beta: float = 0.9, threshold: float = 0.5, spiking: bool = True, membrane_beta: float = 0.0):
         super().__init__()
         ffn_hidden = ffn_hidden or dim * 4
         self.norm1 = nn.LayerNorm(dim)
-        self.attn = HybridSelfAttentionV2(dim, num_heads, beta, threshold)
+        self.attn = HybridSelfAttentionV2(dim, num_heads, beta, threshold, spiking, membrane_beta)
         self.norm2 = nn.LayerNorm(dim)
-        self.ffn = SpikingFFNV2(dim, ffn_hidden, beta, threshold)
+        self.ffn = SpikingFFNV2(dim, ffn_hidden, beta, threshold, spiking, membrane_beta)
 
     def forward(
         self,
@@ -135,12 +180,16 @@ class HybridTransformerBlockV2(nn.Module):
         mems: Dict[str, Dict[str, torch.Tensor]],
         cos: torch.Tensor,
         sin: torch.Tensor,
-    ) -> Tuple[torch.Tensor, Dict[str, Dict[str, torch.Tensor]]]:
-        a, new_m1 = self.attn(self.norm1(x), mems["attn"], cos, sin)
+        past: Optional[tuple] = None,
+        use_cache: bool = False,
+    ):
+        a, new_m1, present = self.attn(self.norm1(x), mems["attn"], cos, sin, past, use_cache)
         x = x + a
-        f, new_m2 = self.ffn(self.norm2(x), mems["ffn"])
+        f, new_m2, membranes = self.ffn(self.norm2(x), mems["ffn"], (None, None) if past is None else past[3:])
         x = x + f
-        return x, {"attn": new_m1, "ffn": new_m2}
+        if present is not None:
+            present = present + membranes
+        return x, {"attn": new_m1, "ffn": new_m2}, present
 
     def init_mems(self, batch: int, device: torch.device) -> Dict[str, Dict[str, torch.Tensor]]:
         return {"attn": self.attn.init_mems(batch, device), "ffn": self.ffn.init_mems(batch, device)}
@@ -159,8 +208,12 @@ class HybridLIFTransformerV2(nn.Module):
         max_seq: int = 512,
         beta: float = 0.9,
         threshold: float = 0.5,
+        spiking: bool = True,
+        membrane_beta: float = 0.0,
     ):
         super().__init__()
+        self.spiking = spiking
+        self.membrane_beta = membrane_beta
         self.vocab_size = vocab_size
         self.embed_dim = embed_dim
         self.hidden_size = embed_dim
@@ -181,12 +234,15 @@ class HybridLIFTransformerV2(nn.Module):
         self.register_buffer("rope_sin", sin, persistent=False)
 
         self.blocks = nn.ModuleList([
-            HybridTransformerBlockV2(embed_dim, num_heads, ffn_hidden, beta, threshold)
+            HybridTransformerBlockV2(embed_dim, num_heads, ffn_hidden, beta, threshold, spiking, membrane_beta)
             for _ in range(num_blocks)
         ])
         self.norm = nn.LayerNorm(embed_dim)
         self.lm_head = nn.Linear(embed_dim, vocab_size, bias=False)
         self.lm_head.weight = self.embed.weight  # Weight tying (12.6M parametre tasarrufu)
+        # Bağlı ağırlık çıkış katmanı da olduğu için küçük başlatılmalı
+        # (varsayılan std=1 ile ilk loss ~668, beklenen ln(16384)=9.7).
+        nn.init.normal_(self.embed.weight, mean=0.0, std=0.02)
 
         self.register_buffer("last_spk_rate", torch.tensor(0.0), persistent=False)
 
@@ -204,7 +260,7 @@ class HybridLIFTransformerV2(nn.Module):
         all_mems = [blk.init_mems(B, input_ids.device) for blk in self.blocks]
 
         for i, blk in enumerate(self.blocks):
-            x, all_mems[i] = blk(x, all_mems[i], self.rope_cos, self.rope_sin)
+            x, all_mems[i], _ = blk(x, all_mems[i], self.rope_cos, self.rope_sin)
 
         x = self.norm(x)
         logits = self.lm_head(x)
@@ -213,3 +269,23 @@ class HybridLIFTransformerV2(nn.Module):
         spk_rate = torch.stack(rates).mean().detach()
         self.last_spk_rate = spk_rate
         return logits, spk_rate
+
+    def generate_step(self, input_ids: torch.Tensor, cache: Optional[list] = None) -> Tuple[torch.Tensor, list]:
+        """KV cache'li üretim: ilk çağrıda tüm istem, sonrakilerde tek token verilir.
+
+        Dönen: (son konumun logitleri (B, vocab), yeni cache).
+        Toplam uzunluk max_seq'i aşamaz; aşılacaksa çağıran cache'i sıfırlamalıdır.
+        """
+        B, T = input_ids.shape
+        offset = 0 if cache is None else cache[0][0].size(2)
+        if offset + T > self.max_seq:
+            raise ValueError(f"Bağlam {offset + T} > max_seq {self.max_seq}")
+        cos = self.rope_cos[:, :, offset:offset + T, :]
+        sin = self.rope_sin[:, :, offset:offset + T, :]
+        x = self.embed(input_ids)
+        new_cache = []
+        for i, blk in enumerate(self.blocks):
+            past = None if cache is None else cache[i]
+            x, _, present = blk(x, blk.init_mems(B, input_ids.device), cos, sin, past, True)
+            new_cache.append(present)
+        return self.lm_head(self.norm(x[:, -1])), new_cache

@@ -16,9 +16,9 @@ if str(repo_root / "src") not in sys.path:
 import torch
 import yaml
 
+from mergen.data.chat_format import encode_prompt
 from mergen.data.char_dataset import decode as char_decode, encode as char_encode, load_charset
-from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
-from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
+from mergen.models.loader import load_hybrid
 from mergen.models.snn_lm import CharSNNLM
 from mergen.models.snn_lm_bpe import BpeSNNLM
 from mergen.utils.device import device_name, get_device
@@ -117,27 +117,50 @@ def generate_bpe(
     top_p: float = 0.9,
     repetition_penalty: float = 1.2,
     block_size: int = 128,
+    chat: bool = False,
+    history=(),
 ) -> str:
-    """Byte-Level BPE tokenizer ile sliding window metin üretimi."""
+    """BPE ile metin üretimi: <endoftext>'te durur, v2 modelde KV cache kullanır.
+
+    chat=True ise istem sohbet formatına sarılır ve yalnızca yanıt döner.
+    """
     model.eval()
     pad_id = tokenizer.token_to_id("<pad>") or 0
 
-    encoded = tokenizer.encode(prompt)
-    current_ids = list(encoded.ids)
+    end_id = tokenizer.token_to_id("<endoftext>")
+    if chat:
+        # Yanıta yer kalsın diye bağlamın dörtte biri boş bırakılır.
+        limit = getattr(model, "max_seq", block_size) * 3 // 4
+        current_ids = encode_prompt(tokenizer, prompt, history=history, max_len=limit)
+    else:
+        current_ids = list(tokenizer.encode(prompt).ids)
+    prompt_len = len(current_ids)
+    use_cache = hasattr(model, "generate_step")
+    window = min(block_size, getattr(model, "max_seq", block_size))
+    cache = None
 
     with torch.no_grad():
         for _ in range(max_new_tokens):
-            if getattr(model, "is_hybrid_lif_attn", False) or len(current_ids) >= block_size:
-                window_ids = current_ids[-block_size:]
+            if use_cache:
+                if cache is None or cache[0][0].size(2) >= model.max_seq:
+                    # İlk adım veya bağlam doldu: son parçadan cache'i yeniden kur.
+                    keep = model.max_seq if cache is None else model.max_seq // 2
+                    inp = torch.tensor([current_ids[-keep:]], dtype=torch.long, device=device)
+                    cache = None
+                else:
+                    inp = torch.tensor([current_ids[-1:]], dtype=torch.long, device=device)
+                logits, cache = model.generate_step(inp, cache)
+                last_logits = logits[0]
             else:
-                pad_len = block_size - len(current_ids)
-                window_ids = [pad_id] * pad_len + current_ids
+                if getattr(model, "is_hybrid_lif_attn", False) or len(current_ids) >= window:
+                    window_ids = current_ids[-window:]
+                else:
+                    window_ids = [pad_id] * (window - len(current_ids)) + current_ids
+                inp = torch.tensor([window_ids], dtype=torch.long, device=device)
+                out = model(inp, num_steps=window)
+                logits = out[0] if isinstance(out, tuple) else out
+                last_logits = logits[0, -1, :]
 
-            inp = torch.tensor([window_ids], dtype=torch.long, device=device)
-            out = model(inp, num_steps=block_size)
-            logits = out[0] if isinstance(out, tuple) else out
-
-            last_logits = logits[0, -1, :]
             next_id = sample_token(
                 logits=last_logits,
                 temperature=temperature,
@@ -146,9 +169,11 @@ def generate_bpe(
                 repetition_penalty=repetition_penalty,
                 generated_ids=current_ids,
             )
+            if next_id == end_id:
+                break
             current_ids.append(next_id)
 
-    return tokenizer.decode(current_ids)
+    return tokenizer.decode(current_ids[prompt_len:] if chat else current_ids)
 
 
 def generate_char(
@@ -161,6 +186,7 @@ def generate_char(
     temperature: float = 1.0,
     top_k: int = 40,
     top_p: float = 0.9,
+    repetition_penalty: float = 1.2,
     block_size: int = 32,
 ) -> str:
     """Karakter seviyesinde sliding window metin üretimi."""
@@ -203,6 +229,7 @@ def main():
     parser.add_argument("--top_p", type=float, default=None, help="Top-p")
     parser.add_argument("--repetition_penalty", type=float, default=1.2, help="Tekrar cezası")
     parser.add_argument("--max_tokens", type=int, default=None, help="Üretilecek token sayısı")
+    parser.add_argument("--chat", action="store_true", help="İstemi sohbet formatına sar (SFT modelleri)")
     parser.add_argument("--device", type=str, default="auto", help="Cihaz tercihi (auto, cuda, cpu)")
     args = parser.parse_args()
 
@@ -275,30 +302,9 @@ def main():
         else:
             tokenizer_path = data_dir / "tokenizer_bpe.json"
         tokenizer = Tokenizer.from_file(str(tokenizer_path))
-        if is_hybrid_v2:
-            mcfg = cfg.get("model", {})
-            model = HybridLIFTransformerV2(
-                vocab_size=vocab_size,
-                embed_dim=embed_dim,
-                num_blocks=int(mcfg.get("num_blocks", 10)),
-                num_heads=int(mcfg.get("num_heads", 12)),
-                ffn_hidden=int(mcfg.get("ffn_hidden", 3072)),
-                max_seq=int(mcfg.get("max_seq", block_size)),
-                beta=float(mcfg.get("beta", beta)),
-                threshold=float(mcfg.get("threshold", checkpoint.get("threshold", 0.5))),
-            ).to(device)
-        elif is_hybrid:
-            mcfg = cfg.get("model", {})
-            model = HybridLIFTransformerLM(
-                vocab_size=vocab_size,
-                embed_dim=embed_dim,
-                num_blocks=int(mcfg.get("num_blocks", 8)),
-                num_heads=int(mcfg.get("num_heads", 12)),
-                ffn_hidden=int(mcfg.get("ffn_hidden", 3072)),
-                max_seq=int(mcfg.get("max_seq", block_size)),
-                beta=float(mcfg.get("beta", beta)),
-                threshold=float(mcfg.get("threshold", checkpoint.get("threshold", 0.5))),
-            ).to(device)
+        if is_hybrid:
+            model, _ = load_hybrid(ckpt_path, device)
+            block_size = model.max_seq
         else:
             tie_weights = checkpoint.get("tie_weights", embed_dim == hidden_size)
             model = BpeSNNLM(
@@ -319,7 +325,8 @@ def main():
             beta=beta,
         ).to(device)
 
-    model.load_state_dict(checkpoint["model_state_dict"], strict=is_hybrid)
+    if not is_hybrid:
+        model.load_state_dict(checkpoint["model_state_dict"], strict=False)
     model.eval()
 
     if args.prompt:
@@ -332,7 +339,7 @@ def main():
         ]
 
     print("\n" + "=" * 70)
-    print(f"MERGEN-SNN — {'STAGE 3 BPE (10M)' if is_bpe else 'STAGE 2 CHAR'} METİN ÜRETİMİ")
+    print(f"MERGEN-SNN — {'BPE' if is_bpe else 'KARAKTER'} METİN ÜRETİMİ")
     print(f"Model: {ckpt_path.name} | Sıcaklık: {temperature} | Top-k: {top_k} | Top-p: {top_p}")
     print("=" * 70)
 
@@ -351,6 +358,7 @@ def main():
                 top_p=top_p,
                 repetition_penalty=args.repetition_penalty,
                 block_size=block_size,
+                chat=args.chat,
             )
         else:
             out = generate_char(

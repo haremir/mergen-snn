@@ -1,0 +1,44 @@
+# Kontrol modeli: stage9_hybrid_100m ile aynı, tek fark spiking: false
+data:
+  block_size: 4096 # bağlam hafızası
+  batch_size: 1 # mikro batch (VRAM sınırı); etkin batch = batch_size * grad_accum_steps
+  train_bin: data/processed/bpe_train_v3c.bin # TAM 2.0B TOKEN VERİSİ
+  val_bin: data/processed/bpe_val_v3b.bin
+  domain_val: true # TR / EN / kod ayrı ölçülür
+  use_streaming: true
+  num_workers: 4
+  pin_memory: true
+
+model:
+  name: hybrid_lif_attn_v2
+  vocab_size: 16384
+  embed_dim: 768
+  hidden_size: 768
+  num_blocks: 10 # Weight tying kazancıyla 8 -> 10 blok (~107M parametre)
+  num_heads: 12 # head_dim = 64
+  ffn_hidden: 3072
+  max_seq: 4096
+  beta: 0.9
+  threshold: 0.5
+  tie_weights: true
+  spiking: false
+
+training:
+  epochs: 1 # 2B / (1 * 8 * 4096) = ~61,000 optimizer adımı
+  grad_accum_steps: 8 # adım başına 32K token
+  learning_rate: 0.0006
+  optimizer: adamw
+  weight_decay: 0.1
+  precision: bf16
+  warmup_steps: 2000
+  checkpoint_every: 250 # optimizer adımı (~8M token)
+  eval_every: 1000
+  val_max_steps: 100
+  resume: auto
+  checkpoint_dir: checkpoints
+  device: cuda
+  max_steps_per_epoch: null
+  log_every: 25
+  clip_grad_norm: 1.0
+  spike_reg_weight: 0.0
+  target_spike: 0.20
