@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import snntorch as snn
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
@@ -13,7 +14,7 @@ from mergen.data.chat_format import build_prompt, encode_prompt, end_token_id
 from mergen.data.val_sets import classify
 from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
 from mergen.models.hybrid_lif_attn_v2 import (
-    HybridLIFTransformerV2, HybridSelfAttentionV2, build_rope_cache, leaky_integrate,
+    HybridLIFTransformerV2, HybridSelfAttentionV2, build_rope_cache, leaky_integrate, spike,
 )
 from mergen.models.loader import load_hybrid
 from mergen.training.lm_trainer import train_epoch_lm
@@ -59,6 +60,20 @@ def test_kv_cache_matches_full_forward(spiking, membrane_beta):
         for t in range(12, 20):
             step, cache = model.generate_step(ids[:, t:t + 1], cache)
             assert torch.allclose(step, full[:, t], atol=1e-5)
+
+
+def test_fast_spike_matches_snntorch():
+    torch.manual_seed(5)
+    x = torch.randn(64, 16)
+    results = []
+    for fn in (lambda v: snn.Leaky(beta=0.9, threshold=0.5)(v, torch.zeros_like(v))[0],
+               lambda v: spike(v, torch.tensor(0.5))):
+        inp = x.clone().requires_grad_()
+        out = fn(inp)
+        (out * x).sum().backward()
+        results.append((out.detach(), inp.grad))
+    assert torch.equal(results[0][0], results[1][0])
+    assert torch.allclose(results[0][1], results[1][1], atol=1e-5)
 
 
 def test_parallel_membrane_matches_step_by_step():

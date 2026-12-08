@@ -493,6 +493,10 @@ def main():
     )
     logger.info(f"LR Planlayıcı: Warmup={warmup_steps} adım, Toplam Adım={total_training_steps}")
 
+    if cfg.get("training", {}).get("compile", False) and device.type == "cuda":
+        model.compile()  # yerinde derleme: state_dict anahtarları değişmez
+        logger.info("torch.compile etkin (ilk adım derleme yüzünden yavaş olur).")
+
     # Resume kontrolü
     start_epoch = 0
     start_step_in_epoch = 0
