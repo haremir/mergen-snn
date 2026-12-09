@@ -76,6 +76,7 @@ def main() -> None:
         log(f"Oturum açılıyor: {args.session} ({args.gpu})")
         if colab("new", "-s", args.session, "--gpu", args.gpu, interactive=True).returncode != 0:
             raise SystemExit("Oturum açılamadı.")
+    log("DRIVE: bağlantı çıkarsa tarayıcıda onayı sonuna kadar ver, SONRA bu pencerede Enter'a bas. GPU bu sırada ücretli çalışıyor.")
     colab("drivemount", "-s", args.session, interactive=True)
     if "DRIVE True" not in remote("import os; print('DRIVE', os.path.isdir('/content/drive/MyDrive'))", args.session).stdout:
         raise SystemExit("Drive bağlanamadı; çıktı kaybolacağı için SFT başlatılmadı.")

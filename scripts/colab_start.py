@@ -80,6 +80,7 @@ def main() -> None:
             raise SystemExit("Oturum açılamadı.")
 
     log("Drive bağlanıyor (onay bağlantısı çıkarsa tamamla)...")
+    log("DRIVE: bağlantı çıkarsa tarayıcıda onayı sonuna kadar ver, SONRA bu pencerede Enter'a bas. GPU bu sırada ücretli çalışıyor.")
     colab("drivemount", "-s", args.session, interactive=True)
     mounted = remote("import os; print('DRIVE', os.path.isdir('/content/drive/MyDrive'))", args.session)
     if "DRIVE True" not in mounted.stdout:
