@@ -1,5 +1,7 @@
 # Mergen-SNN Yol Haritası (9 Aralık 2026)
 
+Kararların tarihli kaydı: [HISTORY.md](HISTORY.md). Veri üretimi ve maliyet: [VERI_URETIMI.md](VERI_URETIMI.md).
+
 Hedef: Türkçe + İngilizce konuşan, kod yazan, SNN tabanlı küçük dil modeli → RAG → araç çağırma → Pi 3 → robot.
 
 ## Kararlar
@@ -62,6 +64,9 @@ Stage 8'deki `lif_o` ve `lif3` çıkışları daha çok spike üretiyordu, ama b
 | Claude, GPT, Gemini | Koşullar çıktıyla model eğitimini kısıtlıyor | Kullanılmaz |
 
 OpenRouter çıktı haklarını her modelin kendi koşullarına bırakıyor; sağlayıcı seçerken veri saklamayan (ZDR) sağlayıcılar tercih edilir. API anahtarını kullanıcı kendi ortam değişkenine (`OPENROUTER_API_KEY`) koyar.
+
+### Aşama 2b — Küçük model (10–20M) ile reçete doğrulama
+Veri tamamlanınca önce 10–20M parametrelik model eğitilir ve değerlendirme setiyle ölçülür (Aşama 1'deki ablasyonlar burada yapılır). Reçete tutarsa büyük modele geçilir.
 
 ### Aşama 3 — Ana eğitim
 Kazanan mimariyle 100–150M, 5–10B token. Maliyet Aşama 1'de ölçülen hızla hesaplanıp bakiye ona göre yüklenir.

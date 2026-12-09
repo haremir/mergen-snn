@@ -20,6 +20,8 @@ Bu belgede, Mergen-SNN projesinde alınan temel teknik kararlar, alternatifler v
 
 ---
 
+> Aralık 2026 ve sonrası kararlar (Stage 9, lisans, veri, yol haritası) [HISTORY.md](HISTORY.md) dosyasında tutulur.
+
 ## Detaylı Karar Kayıtları
 
 ### ADR 01: DirectML Üzerinde SGD Optimizatörünün Seçilmesi

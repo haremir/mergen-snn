@@ -66,6 +66,17 @@ def alpaca_samples(path: Path, source: str, min_answer: int) -> Iterable[dict]:
             yield {"user": user, "assistant": answer, "history": [], "source": source}
 
 
+def gen_samples(gen_dir: Path) -> Iterable[dict]:
+    """gen_data.py çıktıları (ön eğitim metinleri hariç)."""
+    for path in sorted(Path(gen_dir).glob("*.jsonl")):
+        if path.stem == "textbook":
+            continue
+        for line in open(path, encoding="utf-8"):
+            row = json.loads(line)
+            yield {"user": row["user"], "assistant": row["assistant"], "history": row.get("history", []),
+                   "system": row.get("system"), "source": f"gen_{row['task']}"}
+
+
 def total_chars(sample: dict) -> int:
     return len(sample["user"]) + len(sample["assistant"]) + sum(len(u) + len(a) for u, a in sample["history"])
 
@@ -84,7 +95,7 @@ def build(samples: Iterable[dict], val_percent: int = 2):
             dropped["tekrar"] += 1
             continue
         seen.add(key)
-        sample["system"] = SYSTEM
+        sample["system"] = sample.get("system") or SYSTEM  # persona kartları korunur
         # Aynı soru her zaman aynı tarafa düşer: eğitim/doğrulama sızıntısı olmaz.
         (val if int(question[:8], 16) % 100 < val_percent else train).append(sample)
     return train, val, dropped
@@ -103,6 +114,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("--general_oasst", type=int, default=2000, help="CS dışı İngilizce OASST örneği sayısı")
     parser.add_argument("--min_answer_tr", type=int, default=20)
     parser.add_argument("--min_answer_code", type=int, default=30)
+    parser.add_argument("--gen", default="data/gen", help="gen_data.py çıktı klasörü (yoksa atlanır)")
     args = parser.parse_args(argv)
     raw, out = Path(args.raw), Path(args.out)
 
@@ -110,6 +122,8 @@ def main(argv: Optional[List[str]] = None) -> None:
         yield from oasst_samples(raw / "oasst2_ready.jsonl.gz", "en", args.general_oasst)
         yield from alpaca_samples(raw / "turkish_alpaca.json", "tr_alpaca", args.min_answer_tr)
         yield from alpaca_samples(raw / "turkish_codealpaca.json", "tr_codealpaca", args.min_answer_code)
+        if Path(args.gen).exists():
+            yield from gen_samples(Path(args.gen))
 
     train, val, dropped = build(all_samples())
     write_jsonl(out / "train_v2.jsonl", train)

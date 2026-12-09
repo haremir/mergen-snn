@@ -83,3 +83,4 @@ data/sft/*_v2.jsonl
 data/sft/*.bin
 data/sft/val_bin/
 data/sft/train_bin/
+data/gen/
