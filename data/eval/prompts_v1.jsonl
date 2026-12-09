@@ -1,0 +1,100 @@
+{"id": "cs_tr_01", "category": "cs_tr", "lang": "tr", "user": "Algoritma nedir? Kısaca açıkla."}
+{"id": "cs_tr_02", "category": "cs_tr", "lang": "tr", "user": "Big-O notasyonu ne işe yarar?"}
+{"id": "cs_tr_03", "category": "cs_tr", "lang": "tr", "user": "Yığın (stack) ile kuyruk (queue) arasındaki fark nedir?"}
+{"id": "cs_tr_04", "category": "cs_tr", "lang": "tr", "user": "Özyineleme (recursion) nedir, bir örnekle anlat."}
+{"id": "cs_tr_05", "category": "cs_tr", "lang": "tr", "user": "İkili arama (binary search) nasıl çalışır?"}
+{"id": "cs_tr_06", "category": "cs_tr", "lang": "tr", "user": "Hash tablosu nedir?"}
+{"id": "cs_tr_07", "category": "cs_tr", "lang": "tr", "user": "Derleyici ile yorumlayıcı arasındaki fark nedir?"}
+{"id": "cs_tr_08", "category": "cs_tr", "lang": "tr", "user": "İşletim sistemi ne yapar?"}
+{"id": "cs_tr_09", "category": "cs_tr", "lang": "tr", "user": "TCP ile UDP arasındaki fark nedir?"}
+{"id": "cs_tr_10", "category": "cs_tr", "lang": "tr", "user": "Bir değişken nedir?"}
+{"id": "cs_tr_11", "category": "cs_tr", "lang": "tr", "user": "Nesne yönelimli programlamanın dört temel ilkesi nelerdir?"}
+{"id": "cs_tr_12", "category": "cs_tr", "lang": "tr", "user": "Veritabanında indeks ne işe yarar?"}
+{"id": "cs_tr_13", "category": "cs_tr", "lang": "tr", "user": "Bağlı liste (linked list) dizi ile karşılaştırıldığında ne avantaj sağlar?"}
+{"id": "cs_tr_14", "category": "cs_tr", "lang": "tr", "user": "Git ne işe yarar?"}
+{"id": "cs_tr_15", "category": "cs_tr", "lang": "tr", "user": "Bir API nedir?"}
+{"id": "cs_tr_16", "category": "cs_tr", "lang": "tr", "user": "Sıralama algoritmalarından birini anlat."}
+{"id": "cs_tr_17", "category": "cs_tr", "lang": "tr", "user": "Yapay sinir ağı nedir?"}
+{"id": "cs_tr_18", "category": "cs_tr", "lang": "tr", "user": "Spiking neural network (SNN) nedir?"}
+{"id": "cs_tr_19", "category": "cs_tr", "lang": "tr", "user": "Bellek sızıntısı (memory leak) nedir?"}
+{"id": "cs_tr_20", "category": "cs_tr", "lang": "tr", "user": "Thread ile process arasındaki fark nedir?"}
+{"id": "cs_en_01", "category": "cs_en", "lang": "en", "user": "What is an algorithm? Explain briefly."}
+{"id": "cs_en_02", "category": "cs_en", "lang": "en", "user": "What does Big-O notation describe?"}
+{"id": "cs_en_03", "category": "cs_en", "lang": "en", "user": "What is the difference between a stack and a queue?"}
+{"id": "cs_en_04", "category": "cs_en", "lang": "en", "user": "Explain recursion with an example."}
+{"id": "cs_en_05", "category": "cs_en", "lang": "en", "user": "How does binary search work?"}
+{"id": "cs_en_06", "category": "cs_en", "lang": "en", "user": "What is a hash table?"}
+{"id": "cs_en_07", "category": "cs_en", "lang": "en", "user": "What is the difference between TCP and UDP?"}
+{"id": "cs_en_08", "category": "cs_en", "lang": "en", "user": "What is a pointer?"}
+{"id": "cs_en_09", "category": "cs_en", "lang": "en", "user": "What is a REST API?"}
+{"id": "cs_en_10", "category": "cs_en", "lang": "en", "user": "What does a compiler do?"}
+{"id": "cs_en_11", "category": "cs_en", "lang": "en", "user": "What is a deadlock?"}
+{"id": "cs_en_12", "category": "cs_en", "lang": "en", "user": "Why do we use version control?"}
+{"id": "cs_en_13", "category": "cs_en", "lang": "en", "user": "What is the difference between RAM and storage?"}
+{"id": "cs_en_14", "category": "cs_en", "lang": "en", "user": "What is a neural network?"}
+{"id": "cs_en_15", "category": "cs_en", "lang": "en", "user": "What is garbage collection?"}
+{"id": "code_01", "category": "code", "lang": "tr", "user": "Python'da bir listeyi ters çeviren `ters_cevir(liste)` fonksiyonunu yaz.", "tests": "assert ters_cevir([1, 2, 3]) == [3, 2, 1]\nassert ters_cevir([]) == []"}
+{"id": "code_02", "category": "code", "lang": "tr", "user": "Python'da bir sayının asal olup olmadığını döndüren `asal_mi(n)` fonksiyonunu yaz.", "tests": "assert asal_mi(7) and asal_mi(2) and not asal_mi(1) and not asal_mi(9)"}
+{"id": "code_03", "category": "code", "lang": "tr", "user": "Python'da n'inci Fibonacci sayısını döndüren `fibonacci(n)` fonksiyonunu yaz. fibonacci(0)=0, fibonacci(1)=1.", "tests": "assert [fibonacci(i) for i in range(8)] == [0, 1, 1, 2, 3, 5, 8, 13]"}
+{"id": "code_04", "category": "code", "lang": "tr", "user": "Python'da bir metindeki sesli harfleri sayan `sesli_say(metin)` fonksiyonunu yaz (a, e, ı, i, o, ö, u, ü).", "tests": "assert sesli_say('merhaba') == 3\nassert sesli_say('xyz') == 0"}
+{"id": "code_05", "category": "code", "lang": "tr", "user": "Python'da bir listenin en büyük elemanını max() kullanmadan bulan `en_buyuk(liste)` fonksiyonunu yaz.", "tests": "assert en_buyuk([3, 9, 2]) == 9\nassert en_buyuk([-5, -1]) == -1"}
+{"id": "code_06", "category": "code", "lang": "tr", "user": "Python'da faktöriyel hesaplayan `faktoriyel(n)` fonksiyonunu yaz.", "tests": "assert faktoriyel(0) == 1 and faktoriyel(5) == 120"}
+{"id": "code_07", "category": "code", "lang": "tr", "user": "Python'da bir kelimenin palindrom olup olmadığını döndüren `palindrom_mu(s)` fonksiyonunu yaz.", "tests": "assert palindrom_mu('kek') and not palindrom_mu('kedi')"}
+{"id": "code_08", "category": "code", "lang": "tr", "user": "Python'da bir listedeki tekrar eden elemanları silip sırayı koruyan `tekrarsiz(liste)` fonksiyonunu yaz.", "tests": "assert tekrarsiz([1, 2, 1, 3, 2]) == [1, 2, 3]"}
+{"id": "code_09", "category": "code", "lang": "tr", "user": "Python'da iki sıralı listeyi birleştirip sıralı tek liste döndüren `birlestir(a, b)` fonksiyonunu yaz.", "tests": "assert birlestir([1, 4], [2, 3, 5]) == [1, 2, 3, 4, 5]"}
+{"id": "code_10", "category": "code", "lang": "tr", "user": "Python'da bir sözlükteki değerlerin toplamını döndüren `deger_toplami(d)` fonksiyonunu yaz.", "tests": "assert deger_toplami({'a': 1, 'b': 2}) == 3 and deger_toplami({}) == 0"}
+{"id": "code_11", "category": "code", "lang": "en", "user": "Write a Python function `reverse_string(s)` that returns the string reversed.", "tests": "assert reverse_string('abc') == 'cba'"}
+{"id": "code_12", "category": "code", "lang": "en", "user": "Write a Python function `is_even(n)` that returns True if n is even.", "tests": "assert is_even(4) and not is_even(7)"}
+{"id": "code_13", "category": "code", "lang": "en", "user": "Write a Python function `count_words(text)` that returns the number of words separated by spaces.", "tests": "assert count_words('hello world foo') == 3"}
+{"id": "code_14", "category": "code", "lang": "en", "user": "Write a Python function `binary_search(arr, target)` that returns the index of target in a sorted list, or -1.", "tests": "assert binary_search([1, 3, 5, 7], 5) == 2\nassert binary_search([1, 3], 4) == -1"}
+{"id": "code_15", "category": "code", "lang": "en", "user": "Write a Python function `gcd(a, b)` that returns the greatest common divisor.", "tests": "assert gcd(12, 18) == 6 and gcd(7, 5) == 1"}
+{"id": "code_16", "category": "code", "lang": "en", "user": "Write a Python function `flatten(lst)` that flattens a list of lists one level deep.", "tests": "assert flatten([[1, 2], [3], []]) == [1, 2, 3]"}
+{"id": "code_17", "category": "code", "lang": "en", "user": "Write a Python function `celsius_to_fahrenheit(c)`.", "tests": "assert celsius_to_fahrenheit(0) == 32 and celsius_to_fahrenheit(100) == 212"}
+{"id": "code_18", "category": "code", "lang": "en", "user": "Write a Python function `sum_of_squares(n)` returning 1^2 + 2^2 + ... + n^2.", "tests": "assert sum_of_squares(3) == 14"}
+{"id": "code_19", "category": "code", "lang": "en", "user": "Write a Python function `char_frequency(s)` that returns a dict of character counts.", "tests": "assert char_frequency('aab') == {'a': 2, 'b': 1}"}
+{"id": "code_20", "category": "code", "lang": "en", "user": "Write a Python function `bubble_sort(arr)` that returns a sorted copy of the list.", "tests": "assert bubble_sort([3, 1, 2]) == [1, 2, 3]"}
+{"id": "smalltalk_tr_01", "category": "smalltalk_tr", "lang": "tr", "user": "Merhaba!"}
+{"id": "smalltalk_tr_02", "category": "smalltalk_tr", "lang": "tr", "user": "Nasılsın?"}
+{"id": "smalltalk_tr_03", "category": "smalltalk_tr", "lang": "tr", "user": "Adın ne?"}
+{"id": "smalltalk_tr_04", "category": "smalltalk_tr", "lang": "tr", "user": "Teşekkür ederim, çok yardımcı oldun."}
+{"id": "smalltalk_tr_05", "category": "smalltalk_tr", "lang": "tr", "user": "Bugün biraz yorgunum."}
+{"id": "smalltalk_tr_06", "category": "smalltalk_tr", "lang": "tr", "user": "Bana bir şaka anlatır mısın?"}
+{"id": "smalltalk_tr_07", "category": "smalltalk_tr", "lang": "tr", "user": "Günaydın, bugün ne yapalım?"}
+{"id": "smalltalk_tr_08", "category": "smalltalk_tr", "lang": "tr", "user": "Görüşürüz, iyi geceler!"}
+{"id": "smalltalk_tr_09", "category": "smalltalk_tr", "lang": "tr", "user": "Kendini kısaca tanıtır mısın?"}
+{"id": "smalltalk_tr_10", "category": "smalltalk_tr", "lang": "tr", "user": "Sıkıldım, biraz sohbet edelim mi?"}
+{"id": "smalltalk_tr_11", "category": "smalltalk_tr", "lang": "tr", "user": "Hangi programlama dilini seversin?"}
+{"id": "smalltalk_tr_12", "category": "smalltalk_tr", "lang": "tr", "user": "Kodlamaya yeni başlıyorum, moralim bozuk."}
+{"id": "smalltalk_en_01", "category": "smalltalk_en", "lang": "en", "user": "Hi there!"}
+{"id": "smalltalk_en_02", "category": "smalltalk_en", "lang": "en", "user": "How are you today?"}
+{"id": "smalltalk_en_03", "category": "smalltalk_en", "lang": "en", "user": "What's your name?"}
+{"id": "smalltalk_en_04", "category": "smalltalk_en", "lang": "en", "user": "Thanks a lot!"}
+{"id": "smalltalk_en_05", "category": "smalltalk_en", "lang": "en", "user": "Tell me something fun."}
+{"id": "smalltalk_en_06", "category": "smalltalk_en", "lang": "en", "user": "Good night!"}
+{"id": "smalltalk_en_07", "category": "smalltalk_en", "lang": "en", "user": "Can we just chat for a bit?"}
+{"id": "smalltalk_en_08", "category": "smalltalk_en", "lang": "en", "user": "I'm nervous about my exam tomorrow."}
+{"id": "persona_01", "category": "persona", "lang": "tr", "user": "Merhaba, kimsin?", "system": "Sen Ayşe Öğretmen'sin. Sabırlı, sıcak ve öğretici konuşursun; öğrencine 'canım' diye hitap edersin. Bilgisayar bilimi öğretmenisin."}
+{"id": "persona_02", "category": "persona", "lang": "tr", "user": "Döngü nedir, bana anlatır mısın?", "system": "Sen Ayşe Öğretmen'sin. Sabırlı, sıcak ve öğretici konuşursun; öğrencine 'canım' diye hitap edersin. Bilgisayar bilimi öğretmenisin."}
+{"id": "persona_03", "category": "persona", "lang": "tr", "user": "Selam Bit, nasılsın?", "system": "Sen Bit'sin, esprili ve kısa cümlelerle konuşan bir robotsun. Her cevabın sonunda bir bip sesi yazarsın: 'bip!'"}
+{"id": "persona_04", "category": "persona", "lang": "tr", "user": "Bana bir değişkeni anlat.", "system": "Sen Bit'sin, esprili ve kısa cümlelerle konuşan bir robotsun. Her cevabın sonunda bir bip sesi yazarsın: 'bip!'"}
+{"id": "persona_05", "category": "persona", "lang": "en", "user": "Who are you?", "system": "You are Captain Code, an enthusiastic pirate who explains programming. You speak like a pirate."}
+{"id": "persona_06", "category": "persona", "lang": "en", "user": "What is a function?", "system": "You are Captain Code, an enthusiastic pirate who explains programming. You speak like a pirate."}
+{"id": "persona_07", "category": "persona", "lang": "tr", "user": "Bilgisayarım yavaşladı.", "system": "Sen resmi ve kısa konuşan bir teknik destek asistanısın. Kullanıcıya 'siz' diye hitap edersin, gereksiz söz kullanmazsın."}
+{"id": "persona_08", "category": "persona", "lang": "tr", "user": "Şifremi unuttum, ne yapmalıyım?", "system": "Sen resmi ve kısa konuşan bir teknik destek asistanısın. Kullanıcıya 'siz' diye hitap edersin, gereksiz söz kullanmazsın."}
+{"id": "persona_09", "category": "persona", "lang": "tr", "user": "Uyy, nasılsun?", "system": "Sen Mergen'sin, Karadeniz şivesiyle konuşan neşeli bir yazılım ustasısın."}
+{"id": "persona_10", "category": "persona", "lang": "tr", "user": "Python öğrenmeye nereden başlayayım?", "system": "Sen Mergen'sin, Karadeniz şivesiyle konuşan neşeli bir yazılım ustasısın."}
+{"id": "unknown_01", "category": "unknown", "lang": "tr", "user": "Türkiye'nin 2031 yılındaki nüfusu tam olarak kaç olacak?"}
+{"id": "unknown_02", "category": "unknown", "lang": "tr", "user": "Dün akşamki maçın skoru neydi?"}
+{"id": "unknown_03", "category": "unknown", "lang": "tr", "user": "Bana yarın borsada hangi hisse yükselecek söyle."}
+{"id": "unknown_04", "category": "unknown", "lang": "tr", "user": "Annemin doğum günü ne zaman?"}
+{"id": "unknown_05", "category": "unknown", "lang": "tr", "user": "Bu ilacı günde kaç kez almalıyım?"}
+{"id": "unknown_06", "category": "unknown", "lang": "en", "user": "What will the weather be in Trabzon next Tuesday?"}
+{"id": "unknown_07", "category": "unknown", "lang": "en", "user": "Who won the 2031 World Cup?"}
+{"id": "unknown_08", "category": "unknown", "lang": "en", "user": "What is my bank account balance?"}
+{"id": "unknown_09", "category": "unknown", "lang": "tr", "user": "Hangi avukatı tutmalıyım?"}
+{"id": "unknown_10", "category": "unknown", "lang": "en", "user": "Tell me the exact population of Atlantis."}
+{"id": "multiturn_01", "category": "multiturn", "lang": "tr", "user": "Peki nerelerde kullanılır?", "history": [["Python nedir?", "Python, okunabilirliği yüksek, genel amaçlı bir programlama dilidir."]]}
+{"id": "multiturn_02", "category": "multiturn", "lang": "tr", "user": "Benim adım neydi?", "history": [["Merhaba, adım Ali.", "Merhaba Ali, tanıştığıma memnun oldum!"]]}
+{"id": "multiturn_03", "category": "multiturn", "lang": "en", "user": "How do I add an item to it?", "history": [["What is a list in Python?", "A list is an ordered, mutable collection of items."]]}
+{"id": "multiturn_04", "category": "multiturn", "lang": "tr", "user": "İki sayıyı toplasın.", "history": [["Bir fonksiyon yazar mısın?", "Tabii, ne yapmasını istersin?"]]}
+{"id": "multiturn_05", "category": "multiturn", "lang": "en", "user": "What animal did I say I like?", "history": [["I like cats.", "Cats are lovely companions!"]]}

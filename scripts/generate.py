@@ -119,7 +119,11 @@ def generate_bpe(
     block_size: int = 128,
     chat: bool = False,
     history=(),
-) -> str:
+    system: Optional[str] = None,
+    no_repeat_ngram: int = 0,
+    penalize_prompt: bool = True,
+    return_info: bool = False,
+):
     """BPE ile metin üretimi: <endoftext>'te durur, v2 modelde KV cache kullanır.
 
     chat=True ise istem sohbet formatına sarılır ve yalnızca yanıt döner.
@@ -131,13 +135,15 @@ def generate_bpe(
     if chat:
         # Yanıta yer kalsın diye bağlamın dörtte biri boş bırakılır.
         limit = getattr(model, "max_seq", block_size) * 3 // 4
-        current_ids = encode_prompt(tokenizer, prompt, history=history, max_len=limit)
+        extra = {"system": system} if system else {}
+        current_ids = encode_prompt(tokenizer, prompt, history=history, max_len=limit, **extra)
     else:
         current_ids = list(tokenizer.encode(prompt).ids)
     prompt_len = len(current_ids)
     use_cache = hasattr(model, "generate_step")
     window = min(block_size, getattr(model, "max_seq", block_size))
     cache = None
+    stopped = False
 
     with torch.no_grad():
         for _ in range(max_new_tokens):
@@ -161,19 +167,32 @@ def generate_bpe(
                 logits = out[0] if isinstance(out, tuple) else out
                 last_logits = logits[0, -1, :]
 
+            generated = current_ids[prompt_len:]
+            if no_repeat_ngram > 0 and len(generated) >= no_repeat_ngram - 1:
+                # Daha önce üretilmiş bir n-gram'ı tekrar edecek token'ları yasakla.
+                n = no_repeat_ngram
+                tail = tuple(generated[len(generated) - n + 1:]) if n > 1 else ()
+                banned = {generated[i + n - 1] for i in range(len(generated) - n + 1) if tuple(generated[i:i + n - 1]) == tail}
+                if banned:
+                    last_logits = last_logits.clone()
+                    last_logits[list(banned)] = -float("Inf")
             next_id = sample_token(
                 logits=last_logits,
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
                 repetition_penalty=repetition_penalty,
-                generated_ids=current_ids,
+                generated_ids=current_ids if penalize_prompt else generated,
             )
             if next_id == end_id:
+                stopped = True
                 break
             current_ids.append(next_id)
 
-    return tokenizer.decode(current_ids[prompt_len:] if chat else current_ids)
+    text = tokenizer.decode(current_ids[prompt_len:] if chat else current_ids)
+    if return_info:
+        return text, {"stopped": stopped, "new_tokens": len(current_ids) - prompt_len, "ids": current_ids[prompt_len:]}
+    return text
 
 
 def generate_char(

@@ -51,6 +51,18 @@ def _build_model_metadata(model: torch.nn.Module, is_bpe: bool) -> dict:
     }
 
 
+def spike_penalty(neuron_rates, weight: float, target: float, min_rate: float = 0.0, dead_weight: float = 0.0) -> torch.Tensor:
+    """Katman oranını hedefe çeker; isteğe bağlı olarak min_rate altındaki nöronları uyandırır.
+
+    neuron_rates: her spike noktası için (nöron,) oran vektörü (gradyanlı).
+    """
+    layer_rates = torch.stack([r.mean() for r in neuron_rates])
+    penalty = weight * ((layer_rates - target) ** 2).mean()
+    if dead_weight > 0 and min_rate > 0:
+        penalty = penalty + dead_weight * torch.stack([F.relu(min_rate - r).pow(2).mean() for r in neuron_rates]).mean()
+    return penalty
+
+
 def train_epoch_lm(
     model: torch.nn.Module,
     loader: DataLoader,
@@ -73,6 +85,8 @@ def train_epoch_lm(
     is_bpe: bool = True,
     spike_reg_weight: float = 0.0,
     target_spike: float = 0.25,
+    spike_min_rate: float = 0.0,
+    spike_dead_weight: float = 0.0,
     amp_dtype: Optional[torch.dtype] = None,
     scaler: Optional[torch.amp.GradScaler] = None,
     val_loader: Optional[DataLoader] = None,
@@ -128,8 +142,13 @@ def train_epoch_lm(
         is_spike_transformer = getattr(underlying, "is_spike_transformer", False)
 
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_autocast):
+            neuron_rates = None
             if is_spike_transformer:
-                out = model(x, num_steps)
+                if spike_reg_weight > 0 and getattr(underlying, "is_hybrid_v2", False):
+                    logits, spk_rate_t, neuron_rates = model(x, num_steps, return_spike_rates=True)
+                    out = (logits, spk_rate_t)
+                else:
+                    out = model(x, num_steps)
                 if isinstance(out, tuple):
                     logits, spk_rate_t = out
                     last_spk_ratio = spk_rate_t.item() if isinstance(spk_rate_t, torch.Tensor) else float(spk_rate_t)
@@ -160,7 +179,9 @@ def train_epoch_lm(
             target.reshape(-1),
         )
 
-        if spike_reg_weight > 0 and spk1 is not None and spk2 is not None:
+        if neuron_rates:
+            loss = ce_loss + spike_penalty(neuron_rates, spike_reg_weight, target_spike, spike_min_rate, spike_dead_weight)
+        elif spike_reg_weight > 0 and spk1 is not None and spk2 is not None:
             # Per-neuron target penalty (reg1 + reg2)
             reg1 = ((spk1_p.float() - target_spike) ** 2).mean()
             reg2 = ((spk2_p.float() - target_spike) ** 2).mean()

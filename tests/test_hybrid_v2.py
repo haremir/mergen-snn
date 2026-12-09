@@ -157,3 +157,41 @@ def test_domain_classifier():
     assert classify("Bilgisayar ağlarında yönlendirme işlemi şöyle çalışır.") == "tr"
     assert classify("import os\ndef f(x):\n    return x\n") == "code"
     assert classify("the cat and the dog and the bird saw the man near the house and the car") == "en"
+
+
+def test_spike_rates_are_returned_per_site():
+    x = torch.randint(0, VOCAB, (2, 16))
+    _, _, rates = small_v2()(x, return_spike_rates=True)
+    assert len(rates) == 2 * 3 and rates[0].shape == (96,) and rates[1].shape == (192,)
+    assert small_v2(spiking=False)(x, return_spike_rates=True)[2] == []
+    assert len(small_v2()(x)) == 2  # varsayılan çıktı değişmedi
+
+
+def test_spike_penalty_raises_low_firing_rate():
+    from mergen.training.lm_trainer import spike_penalty
+    torch.manual_seed(0)
+    model = small_v2(threshold=2.0)  # yüksek eşik: başta çok az ateşleme
+    x = torch.randint(0, VOCAB, (4, 32))
+    opt = torch.optim.Adam(model.parameters(), lr=1e-2)
+    start = None
+    for _ in range(30):
+        _, rate, rates = model(x, return_spike_rates=True)
+        start = rate.item() if start is None else start
+        loss = spike_penalty(rates, weight=1.0, target=0.2, min_rate=0.05, dead_weight=1.0)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    assert model(x)[1].item() > start + 0.05
+
+
+def test_trainer_applies_spike_penalty():
+    data = TensorDataset(torch.randint(0, VOCAB, (4, 16)), torch.randint(0, VOCAB, (4, 16)))
+
+    def run(weight):
+        torch.manual_seed(0)
+        model = small_v2()
+        opt = torch.optim.SGD(model.parameters(), lr=0.0)
+        return train_epoch_lm(model, DataLoader(data, batch_size=2), opt, torch.device("cpu"), num_steps=16,
+                              spike_reg_weight=weight, target_spike=0.9, log_every=1000)[0]
+
+    assert run(5.0) > run(0.0) + 0.1  # ceza kayba eklendi

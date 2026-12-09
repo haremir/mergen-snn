@@ -137,6 +137,8 @@ class HybridSelfAttentionV2(nn.Module):
         out = F.scaled_dot_product_attention(q, k, v_heads, is_causal=past is None)
         out = self.wo(out.transpose(1, 2).contiguous().view(B, T, D))
 
+        # Nöron başına ateşleme oranı; spike'ın vekil türevi sayesinde düzenleyiciye gradyan taşır.
+        self.neuron_rates = [v.float().mean(dim=(0, 1))] if self.spiking else []
         self.last_spk_rate = (v > 0).float().mean().detach()
         return out, {"v": mem_v}, present
 
@@ -174,6 +176,7 @@ class SpikingFFNV2(nn.Module):
         h = a * b
         out = self.w3(h)  # Sürekli float çıkış (residual darboğazı yok)
 
+        self.neuron_rates = [a.float().mean(dim=(0, 1)), b.float().mean(dim=(0, 1))] if self.spiking else []
         spk_a = (a > 0).float().mean()
         spk_b = (b > 0).float().mean()
         self.last_spk_rate = ((spk_a + spk_b) / 2.0).detach()
@@ -271,7 +274,9 @@ class HybridLIFTransformerV2(nn.Module):
         input_ids: torch.Tensor,
         num_steps: Optional[int] = None,
         return_spikes: bool = False,
+        return_spike_rates: bool = False,
     ) -> Union[torch.Tensor, Tuple[torch.Tensor, torch.Tensor]]:
+        """return_spike_rates=True ise üçüncü çıktı: her spike noktası için nöron başına oran listesi."""
         B, T = input_ids.shape
         T = min(T, self.max_seq)
         input_ids = input_ids[:, :T]
@@ -288,6 +293,9 @@ class HybridLIFTransformerV2(nn.Module):
         rates = [blk.attn.last_spk_rate for blk in self.blocks] + [blk.ffn.last_spk_rate for blk in self.blocks]
         spk_rate = torch.stack(rates).mean().detach()
         self.last_spk_rate = spk_rate
+        if return_spike_rates:
+            neuron_rates = [r for blk in self.blocks for r in blk.attn.neuron_rates + blk.ffn.neuron_rates]
+            return logits, spk_rate, neuron_rates
         return logits, spk_rate
 
     def generate_step(self, input_ids: torch.Tensor, cache: Optional[list] = None) -> Tuple[torch.Tensor, list]:

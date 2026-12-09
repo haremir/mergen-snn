@@ -200,6 +200,8 @@ def main():
     scaler = torch.amp.GradScaler("cuda", enabled=(amp_dtype == torch.float16 and device.type == "cuda"))
     spike_reg_weight = float(cfg.get("training", {}).get("spike_reg_weight", 0.0))
     target_spike = float(cfg.get("training", {}).get("target_spike", 0.25))
+    spike_min_rate = float(cfg.get("training", {}).get("spike_min_rate", 0.0))
+    spike_dead_weight = float(cfg.get("training", {}).get("spike_dead_weight", 0.0))
 
     max_steps_per_epoch = args.max_steps or cfg.get("training", {}).get("max_steps_per_epoch", None)
     if max_steps_per_epoch is not None:
@@ -634,6 +636,8 @@ def main():
             is_bpe=is_bpe,
             spike_reg_weight=spike_reg_weight,
             target_spike=target_spike,
+            spike_min_rate=spike_min_rate,
+            spike_dead_weight=spike_dead_weight,
             amp_dtype=amp_dtype,
             scaler=scaler,
             val_loader=val_loader,
