@@ -74,7 +74,8 @@ def prepare_sft_data(
         user_text = item.get("user", "").strip()
         asst_text = item.get("assistant", "").strip()
 
-        prefix_str = build_prompt(user_text, system_text or SYSTEM_PROMPT)
+        history = [(u, a) for u, a in item.get("history", [])]
+        prefix_str = build_prompt(user_text, system_text or SYSTEM_PROMPT, history)
         full_str = f"{prefix_str}{asst_text}{END_TOKEN}"
 
         p_ids = tokenizer.encode(prefix_str).ids

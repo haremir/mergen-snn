@@ -76,3 +76,9 @@ a.pdf
 .agent/
 mergen-snn/
 scripts/colab_stage8_orchestrator.py
+
+# Ham SFT verisi (indirilen, lisansli)
+data/sft/raw/
+data/sft/*_v2.jsonl
+data/sft/*.bin
+data/sft/val_bin/
