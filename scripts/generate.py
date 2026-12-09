@@ -121,7 +121,7 @@ def generate_bpe(
     history=(),
     system: Optional[str] = None,
     no_repeat_ngram: int = 0,
-    penalize_prompt: bool = True,
+    penalize_prompt: Optional[bool] = None,
     return_info: bool = False,
 ):
     """BPE ile metin üretimi: <endoftext>'te durur, v2 modelde KV cache kullanır.
@@ -129,6 +129,9 @@ def generate_bpe(
     chat=True ise istem sohbet formatına sarılır ve yalnızca yanıt döner.
     """
     model.eval()
+    if penalize_prompt is None:
+        # Sohbette yalnız üretilen kısım cezalandırılır (taramada en iyi sonuç, bkz. docs/DEGERLENDIRME.md).
+        penalize_prompt = not chat
     pad_id = tokenizer.token_to_id("<pad>") or 0
 
     end_id = tokenizer.token_to_id("<endoftext>")
