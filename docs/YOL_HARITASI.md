@@ -10,6 +10,8 @@ Hedef: Türkçe + İngilizce konuşan, kod yazan, SNN tabanlı küçük dil mode
 | Hesaplama | Yalnız Colab. Kaggle yok. Gerektikçe kullandıkça öde (pay as you go) bakiye yüklenir. |
 | Veri | Elle yazım yok. Eksik veri OpenRouter üzerinden **çıktı lisansı serbest** açık modellerle üretilir. |
 | Sıra | 1) düzgün konuşma → 2) veri → 3) RAG → 4) araç çağırma (tool calling). |
+| Kapsam | CS odaklı ama keskin çizgi yok: selamlaşma, hal hatır, kısa sohbet yapabilir. CS dışı bilgi sorularında uydurmak yerine "emin değilim" der. |
+| Persona | Kullanıcının tanımladığı persona kartına göre konuşur (aşağıda Persona bölümü). |
 
 ## Mevcut durum
 - Stage 9: 107M, 4096 bağlam, zamansal zarlı SNN, 2B token. Val loss 2,527.
@@ -32,7 +34,7 @@ Stage 8'deki `lif_o` ve `lif3` çıkışları daha çok spike üretiyordu, ama b
 ## Aşamalar
 
 ### Aşama 0 — Bedava, PC'de (hemen)
-1. Sabit değerlendirme kümesi: 100 istem (TR/EN/kod/sohbet), her model aynı ayarla puanlanır.
+1. Sabit değerlendirme kümesi: 100 istem (TR/EN/kod/küçük sohbet/persona), her model aynı ayarla puanlanır.
 2. Üretim ayarı taraması (sıcaklık, top-p, tekrar cezası): tekrar döngüsünün ne kadarı ayardan, ne kadarı modelden?
 3. Spike düzenleyicisini v2 modele bağla (katman başına hedef oran; spike fonksiyonunun vekil türevi sayesinde türevlenebilir). Varsayılan kapalı, config'ten açılır.
 
@@ -66,6 +68,17 @@ Kazanan mimariyle 100–150M, 5–10B token. Maliyet Aşama 1'de ölçülen hız
 
 ### Aşama 4 — RAG
 CPU'da çalışan küçük gömme modeli + yerel indeks. Belgeler lisansı uygun CS kaynakları. Model, bağlamdan cevap verme örnekleriyle SFT'lenir.
+
+### Persona (Aşama 2'de veri, Aşama 4'te RAG ile)
+İki katman:
+1. **Persona kartı → sistem istemi.** Ad, kişilik, konuşma üslubu (resmi/samimi, emoji, hitap), ilgi alanları, sınırlar. Kısa ve her zaman bağlamda. Persona değiştirmek = kartı değiştirmek; yeniden eğitim gerekmez.
+2. **Persona hafızası → RAG.** Personanın uzun geçmişi, kendine ait bilgiler ve önceki konuşmalardan notlar ayrı bir indekste durur; soruya göre ilgili parçalar bağlama eklenir. Kart üslubu, hafıza içeriği taşır.
+
+Bunun çalışması için SFT verisinde **çok çeşitli persona kartlarıyla** konuşma örnekleri gerekir (aynı soruya farklı personalardan farklı üslupla cevap). Model böylece "kartı oku, ona göre konuş" davranışını öğrenir; tek bir personaya ezber yapmaz. Veri, lisansı uygun açık modellerle üretilir (bkz. Aşama 2).
+
+Gerçekçi beklenti: 100–150M model üslubu (hitap, ton, uzunluk) iyi taşır; uzun sohbette personadan kayma ve personaya ait olguları karıştırma olabilir. Hafıza RAG'i ve değerlendirme setindeki persona testleri bunu ölçer.
+
+Küçük sohbet (small talk) için de ayrı veri: selamlaşma, hal hatır, teşekkür, şaka, vedalaşma; Türkçe ve İngilizce, persona kartlarıyla birlikte. Hazır diyalog veri setleri (ör. PersonaChat, DailyDialog) kullanılmadan önce lisansları tek tek kontrol edilir.
 
 ### Aşama 5 — Araç çağırma
 Sohbet biçimine araç çağrısı ve sonucu için özel işaretler eklenir; RAG ilk "araç" olur. Ardından int8 ve Pi 3 ölçümleri.
