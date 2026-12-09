@@ -5,7 +5,7 @@
 
 from typing import List, Optional, Sequence, Tuple
 
-SYSTEM_PROMPT = "Sen Mergen'sin. Bilgisayar bilimi uzmanısın. CS dışı konularda kibarca reddet."
+SYSTEM_PROMPT = "Sen Mergen'sin, yardımsever bir asistansın. Bilgisayar bilimi ve kodlama konularında uzmansın."  # SFT verisiyle aynı olmalı
 END_TOKEN = "<endoftext>"
 
 
