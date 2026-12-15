@@ -81,7 +81,8 @@ def leaky_integrate(x: torch.Tensor, beta: float, state: Optional[torch.Tensor] 
     else:
         shift = 1
         while shift < u.size(1) and beta ** shift > 1e-7:
-            u = u + (beta ** shift) * F.pad(u[:, :-shift], (0, 0, shift, 0))
+            # F.pad yerine cat: PyTorch 2.4 CPU'da ConstantPadNd geri yayılımı bf16 altında hatalı sınır hesaplıyor
+            u = u + (beta ** shift) * torch.cat([u.new_zeros(u.size(0), shift, u.size(2)), u[:, :-shift]], dim=1)
             shift *= 2
     return u, u[:, -1:]
 

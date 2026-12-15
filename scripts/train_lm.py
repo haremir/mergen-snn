@@ -132,6 +132,11 @@ def main():
         prefix = "lm"
         stage_title = "Aşama 2: Char-SNN"
 
+    run_name = cfg.get("training", {}).get("run_name")
+    if run_name:  # deneyler kendi adıyla kaydedilsin, başka koşunun checkpoint'inden devam etmesin
+        prefix = run_name
+        stage_title = f"{stage_title} | koşu: {run_name}"
+
     logger.info("==========================================")
     logger.info(f"Mergen-SNN — {stage_title} Eğitimi")
     logger.info("==========================================")
@@ -330,8 +335,21 @@ def main():
         persistent_workers=(num_workers > 0),
     )
 
-    # Alan bazında sabit doğrulama kümeleri (TR / EN / kod)
-    if is_bpe and cfg.get("data", {}).get("domain_val", False):
+    # Alan bazında sabit doğrulama kümeleri: hazır dosyalar (v4) ya da sınıflandırıcıyla (v3)
+    val_files = cfg.get("data", {}).get("val_files")
+    if val_files:
+        val_loader = {}
+        for name, path in val_files.items():
+            path = Path(path)
+            if not path.exists():
+                raise FileNotFoundError(f"Doğrulama dosyası yok: {path}")
+            val_loader[name] = DataLoader(
+                CharDataset(path, block_size=block_size, stride=block_size, use_streaming=use_streaming),
+                batch_size=batch_size,
+                shuffle=False,
+            )
+        logger.info(f"Alan bazında doğrulama: {', '.join(val_loader)}")
+    elif is_bpe and cfg.get("data", {}).get("domain_val", False):
         val_paths = build_val_sets(val_bin, tokenizer, data_dir, window=block_size)
         val_loader = {
             name: DataLoader(

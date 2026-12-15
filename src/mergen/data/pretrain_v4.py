@@ -301,3 +301,21 @@ def mix(out_dir: Path, train_out: Path, val_out: Path, seed: int = 20261215, log
         s["share"] = round(s["train_tokens"] / max(total, 1), 4)
     (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return manifest
+
+
+VAL_DOMAINS = {"tr": ["fineweb2_tr", "wiki_tr"], "en": ["fineweb_edu", "wiki_en", "arxiv_cs"],
+               "code": ["code"], "qa": ["stackexchange"]}
+
+
+def build_domain_val(out_dir: Path, dest: Path, cap: int = 1_000_000) -> dict:
+    """Kaynak başına val dosyalarından alan başına (tr/en/kod/soru-cevap) en çok `cap` token'lık sabit set."""
+    dest.mkdir(parents=True, exist_ok=True)
+    sizes = {}
+    for domain, names in VAL_DOMAINS.items():
+        parts = [np.fromfile(out_dir / f"{n}.val.bin", dtype=np.uint16)
+                 for n in names if (out_dir / f"{n}.val.bin").exists()]
+        per = cap // max(len(parts), 1)
+        data = np.concatenate([p[:per] for p in parts]) if parts else np.zeros(0, np.uint16)
+        data.tofile(dest / f"{domain}.bin")
+        sizes[domain] = int(len(data))
+    return sizes

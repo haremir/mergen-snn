@@ -81,7 +81,7 @@ if os.path.exists(log_path):
         lines = f.read().decode("utf-8", "replace").split(mark)[-1].splitlines()
 def last(key):
     return next((l for l in reversed(lines) if key in l), "")
-running = subprocess.run(["pgrep", "-f", "scripts/train_lm.py"], capture_output=True).returncode == 0
+running = subprocess.run(["pgrep", "-f", "scripts/(train_lm|run_queue).py"], capture_output=True).returncode == 0
 files = [[os.path.basename(p), os.path.getsize(p), os.path.getmtime(p)] for p in glob.glob(ckpt_dir + "/*.pt")]
 print("STATUS::" + json.dumps({
     "running": running, "finished": any(done in l for l in lines),
@@ -155,7 +155,7 @@ def launch_code(config: str) -> str:
     """Eğitimi arka planda başlatan (zaten çalışıyorsa dokunmayan) Colab kodu."""
     return f"""
 import os, subprocess, sys
-if subprocess.run(["pgrep", "-f", "scripts/train_lm.py"], capture_output=True).returncode == 0:
+if subprocess.run(["pgrep", "-f", "scripts/(train_lm|run_queue).py"], capture_output=True).returncode == 0:
     print("ZATEN_CALISIYOR")
 else:
     os.makedirs({REMOTE_CKPT_DIR!r}, exist_ok=True)
@@ -165,6 +165,56 @@ else:
         out.flush()
         subprocess.Popen([sys.executable, "scripts/train_lm.py", "--config", {config!r},
                           "--resume", "auto", "--checkpoint_dir", {REMOTE_CKPT_DIR!r}],
+                         stdout=out, stderr=subprocess.STDOUT, cwd={REMOTE_REPO!r},
+                         env=env, start_new_session=True)
+    print("BASLATILDI")
+"""
+
+
+CHUNK = 20 * 1024 * 1024
+
+
+def upload_file(local: Path, remote_path: str, session: str) -> None:
+    """Dosyayı parça parça yükler (tek seferde yükleme güvenilmez); zaten aynı boyuttaysa atlar."""
+    import tempfile
+    size = local.stat().st_size
+    check = remote(f"import os; print('SIZE', os.path.getsize({remote_path!r}) if os.path.exists({remote_path!r}) else 0)", session)
+    if f"SIZE {size}" in check.stdout:
+        return
+    log(f"Yükleniyor: {local.name} ({size / 1e6:.0f} MB)")
+    remote(f"import os; os.makedirs(os.path.dirname({remote_path!r}), exist_ok=True)", session)
+    with tempfile.TemporaryDirectory() as tmp, open(local, "rb") as source:
+        index = 0
+        while block := source.read(CHUNK):
+            part = Path(tmp) / f"part{index:03d}"
+            part.write_bytes(block)
+            if colab("upload", "-s", session, str(part), f"/content/{part.name}", timeout=600).returncode != 0:
+                raise SystemExit(f"Yükleme başarısız: {local.name} {part.name}")
+            mode = "wb" if index == 0 else "ab"
+            remote(
+                f"import os\nwith open({remote_path!r}, {mode!r}) as f: f.write(open('/content/{part.name}', 'rb').read())\n"
+                f"os.remove('/content/{part.name}')", session,
+            )
+            index += 1
+    check = remote(f"import os; print('SIZE', os.path.getsize({remote_path!r}))", session)
+    if f"SIZE {size}" not in check.stdout:
+        raise SystemExit(f"Eksik yüklendi: {local.name}")
+
+
+def queue_launch_code(configs: list) -> str:
+    """Birden çok yapılandırmayı sırayla eğiten çalıştırıcıyı arka planda başlatır."""
+    return f"""
+import os, subprocess, sys
+if subprocess.run(["pgrep", "-f", "scripts/(train_lm|run_queue).py"], capture_output=True).returncode == 0:
+    print("ZATEN_CALISIYOR")
+else:
+    os.makedirs({REMOTE_CKPT_DIR!r}, exist_ok=True)
+    env = dict(os.environ, PYTHONPATH={REMOTE_REPO + '/src'!r}, PYTHONUNBUFFERED="1")
+    with open({REMOTE_LOG!r}, "a") as out:
+        out.write({RUN_MARK + chr(10)!r})
+        out.flush()
+        subprocess.Popen([sys.executable, "scripts/run_queue.py", "--checkpoint_dir", {REMOTE_CKPT_DIR!r},
+                          *{list(configs)!r}],
                          stdout=out, stderr=subprocess.STDOUT, cwd={REMOTE_REPO!r},
                          env=env, start_new_session=True)
     print("BASLATILDI")
