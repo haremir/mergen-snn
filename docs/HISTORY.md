@@ -57,3 +57,10 @@ Projenin aşamaları ve alınan kararlar burada yaşar. Her yeni karar en alttak
 3. Veri tamamlanınca **10–20M parametrelik küçük model** eğitilip değerlendirme setiyle ölçülür. Bu deney aynı zamanda ablasyondur: spike düzenleyicisi açık/kapalı, dense kontrol.
 4. Küçük modelde reçete doğrulanınca **büyük model (100–150M)** eğitilir.
 5. Ardından RAG (persona hafızası dahil) ve araç çağırma.
+
+## 2026-12-15 — Bütçe: önce LLM'siz açık veri
+- 30–50 USD bile bütçeyi zorladığı için önce LLM kullanmadan açık veri toplanır; ayrıntı [ACIK_VERI.md](ACIK_VERI.md).
+- Kod verisi dosya başına lisansla izin verici olanlarla değiştirilecek (eski CodeParrot verisi lisans karışık).
+- LLM üretimi ikinci aşamada, önce ücretsiz katmanlarla (Mistral, OpenRouter `:free`). Her sağlayıcıda tek hesap: çok hesapla kota aşmak koşullara aykırı.
+- Groq ücretsiz katmanı 14 Aralık 2026'da 100 istek/güne düştü.
+- Hedef **5B token** seçildi (10B tek koşuda ~22 USD; 3 tekrar planıyla fazla). Toplama `scripts/build_pretrain_v4.py` ile başlatıldı; kaynaklar ve kotalar [ACIK_VERI.md](ACIK_VERI.md).
