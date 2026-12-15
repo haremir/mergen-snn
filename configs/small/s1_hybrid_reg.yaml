@@ -1,9 +1,9 @@
-# Küçük model deneyi (Aşama 2b): ~17M parametre, v4 verisinin ilk 1B token'ı.
+# Küçük model deneyi (Aşama 2b): ~17M parametre, 4096 bağlam, v4 verisinin ilk 1B token'ı.
 # Üç koşu yalnız bir şeyde ayrışır: s1_hybrid (spike, düzenleyici yok),
 # s1_hybrid_reg (spike + oran düzenleyicisi), s1_dense (spike yok, kontrol).
 data:
-  block_size: 1024
-  batch_size: 32 # adım başına 32K token
+  block_size: 4096 # büyük modelle aynı bağlam
+  batch_size: 8 # adım başına 32K token
   train_bin: data/processed/bpe_train_v4_1b.bin # v4 karışımının ilk 1B token'ı (bloklar zaten karışık)
   val_bin: data/processed/v4_val/en.bin # val_files varken yalnız varlığı denetlenir
   val_files:
@@ -23,7 +23,7 @@ model:
   num_blocks: 6
   num_heads: 6 # head_dim = 64
   ffn_hidden: 1024
-  max_seq: 1024
+  max_seq: 4096
   spiking: true
   membrane_beta: 0.5
   beta: 0.9
@@ -33,7 +33,7 @@ model:
 training:
   run_name: s1_hybrid_reg
   epochs: 1
-  max_steps_per_epoch: 30518 # 30518 * 32 * 1024 = 1,0B token
+  max_steps_per_epoch: 30518 # 30518 * 8 * 4096 = 1,0B token
   grad_accum_steps: 1
   learning_rate: 0.001
   optimizer: adamw
