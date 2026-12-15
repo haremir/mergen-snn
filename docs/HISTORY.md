@@ -64,3 +64,4 @@ Projenin aşamaları ve alınan kararlar burada yaşar. Her yeni karar en alttak
 - LLM üretimi ikinci aşamada, önce ücretsiz katmanlarla (Mistral, OpenRouter `:free`). Her sağlayıcıda tek hesap: çok hesapla kota aşmak koşullara aykırı.
 - Groq ücretsiz katmanı 14 Aralık 2026'da 100 istek/güne düştü.
 - Hedef **5B token** seçildi (10B tek koşuda ~22 USD; 3 tekrar planıyla fazla). Toplama `scripts/build_pretrain_v4.py` ile başlatıldı; kaynaklar ve kotalar [ACIK_VERI.md](ACIK_VERI.md).
+- 2026-12-16: v4 toplandı ve karıştırıldı: **4,99B eğitim token'ı** (`bpe_train_v4.bin`, ~10 GB) + 11,4M doğrulama token'ı (kaynak başına ayrı dosyalar da var). Yerel PC'de ~75 dk, 4 paralel süreç, ücretsiz. arXiv CS özetleri ve yerel belgeler tükendiği için kotanın biraz altında kaldı.
