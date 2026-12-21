@@ -28,7 +28,7 @@ Bu belge projenin tek hafızasıdır: amaç, değişmez kurallar, eğitilen her 
 
 **Kapsam:** Bilgisayar bilimleri odaklı, ama keskin çizgi yok. Selamlaşma ve kısa sohbet yapabilir; bilmediği konuda uydurmak yerine "emin değilim" der.
 
-**Proje bilgisi:** Harun Emirhan Bostancı, danışman Dr. Öğr. Üyesi Merve Yıldırım, KTÜ BAP (BAP15) başvurusu. Depo: github.com/haremir/mergen-snn (herkese açık). Ad, Türk mitolojisindeki akıl ve bilgelik tanrısı Mergen'den gelir.
+**Proje bilgisi:** Harun Emirhan Bostancı; KTÜ BAP (BAP15) başvurusu (danışman ve başvuru ayrıntıları `docs/bap/` altında, depoya girmez). Depo: github.com/haremir/mergen-snn (herkese açık). Ad, Türk mitolojisindeki akıl ve bilgelik tanrısı Mergen'den gelir.
 
 **Başarı ölçütü (tezin kanıtı):** Yalnız doğrulama kaybı değil. SNN'in edge cihazda dense modele göre ölçülebilir hız, bellek veya enerji avantajı sağlaması ve bunu kabul edilebilir kalite kaybıyla yapması gerekir. Avantaj gerçek donanımda ölçülmeden iddia edilmez.
 
