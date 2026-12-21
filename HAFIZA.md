@@ -1,0 +1,343 @@
+# Mergen-SNN Proje Hafızası
+
+Bu belge projenin tek hafızasıdır: amaç, değişmez kurallar, eğitilen her model, her mimari karar ve gerekçesi, ölçümler, başarısızlıklar ve sıradaki adımlar burada durur. İleride makalenin temeli olacağı için hiçbir bilgi silinmez; geçersiz kalan karar "yerini aldı" diye işaretlenir ve neden değiştiği yazılır.
+
+**Güncelleme kuralı:** Her deney, karar, model veya kod tabanında yapısal değişiklikten sonra ilgili bölüm ve en alttaki günlük güncellenir (ayrıntı: [AGENTS.md](AGENTS.md)). Çalıştırma komutları [docs/CALISTIRMA.md](docs/CALISTIRMA.md), veri kaynakları ve lisanslar [docs/VERI.md](docs/VERI.md) dosyasındadır.
+
+İçindekiler:
+1. Amaç ve araştırma sorusu
+2. Değişmez kurallar
+3. Model kütüğü
+4. Mimarinin evrimi
+5. Karar kaydı
+6. Deneyler ve ölçümler
+7. Veri ve tokenizer geçmişi
+8. Hesaplama altyapısı ve maliyet
+9. Kod tabanı geçmişi ve arşiv
+10. Bilinen sorunlar ve teknik borç
+11. Açık sorular ve sıradaki adımlar
+12. Günlük
+
+---
+
+## 1. Amaç ve araştırma sorusu
+
+**Araştırma sorusu:** Spiking Neural Network (SNN) tabanlı, tek alana (bilgisayar bilimleri) odaklanan küçük bir dil modeli, ana çalışma ortamı edge cihazlar (Raspberry Pi 3 sınıfı kartlar) olacak şekilde geliştirilebilir mi ve orada verimli kullanım sağlayabilir mi?
+
+**Hedef ürün:** Pi 3 üzerinde yaşayan, Türkçe ve İngilizce sohbet edebilen, kod yazabilen, alanında uzman, araç çağırabilen (tool calling) bir model. Sonraki hedef 30–40 cm boyunda basit bir insansı robot.
+
+**Kapsam:** Bilgisayar bilimleri odaklı, ama keskin çizgi yok. Selamlaşma ve kısa sohbet yapabilir; bilmediği konuda uydurmak yerine "emin değilim" der.
+
+**Proje bilgisi:** Harun Emirhan Bostancı, danışman Dr. Öğr. Üyesi Merve Yıldırım, KTÜ BAP (BAP15) başvurusu. Depo: github.com/haremir/mergen-snn (herkese açık). Ad, Türk mitolojisindeki akıl ve bilgelik tanrısı Mergen'den gelir.
+
+**Başarı ölçütü (tezin kanıtı):** Yalnız doğrulama kaybı değil. SNN'in edge cihazda dense modele göre ölçülebilir hız, bellek veya enerji avantajı sağlaması ve bunu kabul edilebilir kalite kaybıyla yapması gerekir. Avantaj gerçek donanımda ölçülmeden iddia edilmez.
+
+---
+
+## 2. Değişmez kurallar
+
+Bu kurallar her araç ve her oturum için geçerlidir. Değiştirmek yalnız kullanıcı kararıyla olur ve buraya tarihiyle yazılır.
+
+| Kural | Gerekçe | Tarih |
+|---|---|---|
+| **SNN kimliği korunur.** Dense model yalnız kontrol (karşılaştırma) ve gerekirse distilasyon öğretmeni olarak kullanılır; SNN'i bırakıp dense'e geçen öneri yapılmaz. | Projenin araştırma sorusu SNN'in edge'deki değeri. Dense'e geçmek "kaçtığımız adamlara dönüşmek" olur (kullanıcı). | 2026-12-21 |
+| Claude, GPT, Gemini ve diğer kapalı modellerin çıktısıyla eğitim verisi üretilmez. | Anthropic Kullanım Politikası ve Tüketici Koşulları çıktıyla model eğitimini yasaklıyor; diğerlerinde de benzer kısıt var. | 2026-12-09 |
+| Gemma, Llama ve özel lisanslı modellerin çıktısı kullanılmaz. Yalnız MIT/Apache-2.0 gibi çıktı hakkı serbest modeller (beyaz liste kodda). | Gemma'da çıktısıyla eğitilen model "türev" sayılıyor; lisans bulaşır. | 2026-12-09 |
+| Colab yalnız tek hesapla (harunemirhan826) kullanılır. Çok hesap döndürme, kota atlatma yapılmaz; bu kural ücretsiz LLM sağlayıcıları için de geçerli. | Colab ve sağlayıcı koşullarına aykırı; hesap kapatılma riski. Stage 5–8 dönemindeki çok hesaplı orkestratörler bu yüzden bırakıldı. | 2026-12-08 |
+| API anahtarı, parola, OAuth kodu ve oturum dosyaları depoya girmez; ajanlar bunları yazmaz, kullanıcı kendi terminalinde girer. | Depo herkese açık. | 2026-12-08 |
+| Fiyat ve kota tahminle söylenmez; ölçülür veya kaynağından okunur. Varsayım yerine sorulur. | Kullanıcı tercihi. | 2026-12-09 |
+| Silme, taşıma gibi geri dönüşü zor işlemlerden önce kullanıcıya sorulur. | Kullanıcı tercihi. | 2026-12 |
+| Colab birimi boşa harcanmaz: veri hazır, kod test edilmiş, izleme kurulmuş olmadan oturum açılmaz. | Bütçe kısıtı. | 2026-12-08 |
+| BAP raporu resmi dille yazılır. | Kurum şartı. | 2026-12 |
+| Değerlendirme seti (`data/eval/`) hiçbir eğitime girmez. | Sızıntısız ölçüm. | 2026-12-09 |
+
+---
+
+## 3. Model kütüğü
+
+Her model bir kimlik (M01, M02…) alır; makalede bu kimlikler kullanılır. "Dosya öneki", `checkpoints/` altındaki dosya adlarıdır.
+
+**Karşılaştırma uyarısı:** Kayıplar farklı tokenizer, farklı doğrulama seti ve farklı bağlam uzunluklarıyla ölçüldü. Yalnız aynı satır grubundakiler doğrudan karşılaştırılabilir: M10–M12 kendi aralarında (v4 doğrulama, 4096 bağlam).
+
+| ID | Tarih | Dosya öneki | Mimari | Parametre | Veri / tokenizer | Bağlam | Donanım | Sonuç | Ders |
+|---|---|---|---|---|---|---|---|---|---|
+| M01 | 2026-10-27 | (mnist) | 784→100→10, iki LIF katmanı, 25 zaman adımı, rate kodlama | 79,5K | MNIST | — | RX 580 (DirectML) | Test doğruluğu %93,8 (Adam) / %93,79 (SGD) | SNN altyapısı çalışıyor; DirectML'de SGD seçildi |
+| M02 | 2026-10-28 | lm | CharSNNLM: Embedding → 2×LIF → FC, sabit 32 karakter pencere | 275K | 92 MB CS derlemi, karakter (530 sembol) | 32 karakter | CPU (DirectML'den 8× hızlı) | Val 2,66 (PPL 13,35), 102.756 adım, ~71 dk | Kelime köklerini öğrendi, plato; kapasite ve BPE gerekli |
+| M03 | 2026-10-28/29 | bpe_lm | BpeSNNLM (Mergen-Pico): Embedding → FC → LIF → FC → LIF → çıkış; dikkat yok, bağlam yalnız zar potansiyeliyle | 3,4M (bağlı) / 6,6M | v2 derlemi, byte-level BPE 8192 | 32 token | CPU + Cython LIF çekirdeği | Kayıtlı val sonucu yok | Cython LIF yazıldı; Cython GEMM PyTorch'tan yavaş çıktı (bkz. 6.5) |
+| M04 | 2026-10-30 | small_lm | BpeSNNLM büyütülmüş | 8,9M | Türkçe ve kodla genişletilmiş derlem, BPE 8192 | 32 token | Colab T4 | Train 5,81, val 9,08 | Val train'den çok yüksek: doğrulama dağılımı farklı; ilk SFT ve Gradio arayüzü burada |
+| M05 | 2026-10-31 / 11-04 | stage5_21m | BpeSNNLM | 21,8M | v3 dengeli karışım, BPE 16384 (v2) | 128 token | TPU v5e denemeleri, Colab T4, Kaggle | Val 5,13 | 16K tokenizer v2 burada doğdu (hâlâ kullanılıyor) |
+| M06 | 2026-11-04 / 11-10 | stage6_50m | BpeSNNLM, gizli 1400, β 0,97, eşik 0,5, **spike düzenleyicisi** (nöron başına hedef + ölü nöron cezası) | 49,8M | v3 (936M token) | 128 token | Kaggle | En iyi val 4,30 (4. epoch), son 4,17 (8. epoch) | Düzenleyici spike oranını canlı tuttu; dikkatsiz mimari tavana vurdu |
+| M07 | 2026-11-25 | stage7_spike_transformer_10m | Spike Transformer: Spiking Self-Attention (SSA) + spiking SwiGLU | 11,0M | v3 | 128 token | Colab | Val 7,79, spike ~%46 | Tam spike dikkat kaliteyi çok düşürdü |
+| M08 | 2026-11-26 / 12-01 | stage8_hybrid_100m | Hibrit v1: float Q/K, spike V, spiking SwiGLU, öğrenilen konum, `lif3` 1-bit FFN çıkışı | 100,8M | v3c (1,88B token görüldü) | 128 token | Colab A100 (bf16, SDPA) | Val 2,18 | `lif3` 1-bit çıkış bilgi darboğazı; 128 bağlam kısa |
+| M09 | 2026-12-08/09 | stage9b_hybrid_100m | Hibrit v2: RoPE, float FFN çıkışı, ağırlık bağlama, token ekseninde zar (β=0,5) | 107M | v3c (2,0B token) | 4096 | Colab A100, ~4,6 saat, ~44 birim | Val 2,527, spike ~%7 (düzenleyici kapalı) | Hızlı spike + compile ile 26k→~122k tok/s |
+| M09-SFT | 2026-12-09 | stage9b_hybrid_100m_sft | M09 + SFT | 107M | 70,5k örnek (OASST2 + Türkçe Alpaca/CodeAlpaca), 2 epoch | 4096 | A100, ~15 birim | SFT val 2,206 | Sohbet biçimini öğrendi, anlam zayıf (bkz. 6.1) |
+| M10 | 2026-12-18 | s1_hybrid_reg | Hibrit v2 küçük + oran düzenleyicisi (hedef %20, ölü nöron alt sınırı %2) | 16,9M | v4'ün ilk 1B token'ı | 4096 | Colab L4 | Val 3,078, spike %20 | Düzenleyici kalite kazandırmadı, ölü nöronu önledi |
+| M11 | 2026-12-19 | s1_hybrid | Hibrit v2 küçük, düzenleyicisiz | 16,9M | v4 1B | 4096 | Colab L4 | Val 3,053, spike ~%6–11, nöronların %6'sı ölü | Kendiliğinden seyrekleşti ama ölü nöron oluştu |
+| M12 | 2026-12-19 | s1_dense | Hibrit v2 küçük, `spiking: false` (kontrol) | 16,9M | v4 1B | 4096 | Colab L4 | Val 2,704 | SNN ile arada ~0,35 fark; SNN'in kalite bedeli |
+
+Ek denemeler: `mergen_sft.pt` (M03 üzerine 24 adımlık SFT denemesi), `stage5_21m_sft.pt` (M05 üzerine kısa SFT), `stage8_hybrid_100m_sft.pt` (M08 SFT). Kayda değer sonuç üretmediler.
+
+Hâlâ yerelde duran ağırlıklar: her modelin `best` / `final` / `sft` kaydı. M01–M08'i yüklemek için arşiv etiketindeki kod gerekir (bölüm 9).
+
+---
+
+## 4. Mimarinin evrimi
+
+**Stage 1–2 (Ekim 2026): SNN temelleri.** MNIST ile LIF nöronları ve surrogate gradient doğrulandı. Karakter seviyesinde SNN dil modeli 275K parametrede plato yaptı; dil için en az ~10M parametre ve alt-kelime tokenizer gerektiği görüldü.
+
+**Stage 3–6 (Ekim–Kasım): Dikkatsiz SNN (BpeSNNLM).** Gömme → doğrusal → LIF → doğrusal → LIF → çıkış. Bağlam yalnız zar potansiyelinin token'dan token'a taşınmasıyla tutuluyordu, dikkat mekanizması yoktu. 3,4M'den 50M'e büyütüldü. Stage 6'da nöronlar ölmeye başladı (eşik 1,0); eşik 0,5'e indi ve nöron başına hedef oran + asimetrik ölü nöron cezası eklendi. Kayıp 50M'de ~4,2'de tıkandı: dikkatsiz mimarinin tavanı.
+
+**Stage 7 (Kasım sonu): Tam spike Transformer.** Spiking Self-Attention (Spikformer/SpikeGPT tarzı). Spike oranı ~%46'ydı ama kalite kötüydü (val 7,79): Q/K'nin ikili olması dikkat skorlarını bozuyor.
+
+**Stage 8 (Kasım–Aralık): Hibrit v1.** Q ve K float (dikkat skorları doğru kalsın), V ikili spike, FFN spiking SwiGLU. 100M, 128 bağlam. Sorunlar: FFN çıkışındaki `lif3` 1-bit darboğaz; öğrenilen konum gömmesi; 128 bağlam kısa.
+
+**Stage 9 (Aralık): Hibrit v2 (güncel kod).** `lif3` kaldırıldı (FFN çıkışı float), RoPE, ağırlık bağlama (10 blok), 4096 bağlam, zar potansiyeli token ekseninde taşınıyor: u_t = β·u_{t−1} + x_t, sıfırlama yok (makalede "tam LIF değil" diye belirtilmeli). Snntorch yerine hızlı spike fonksiyonu + torch.compile ile 26k → ~122k tok/s.
+
+**Aşama 2b (Aralık): 17M reçete deneyleri.** Aynı v2 mimarisi üç biçimde: düzenleyicili, düzenleyicisiz, dense. Bulgu: SNN ile dense arasında ~0,35 kayıp farkı ve CPU ölçümünde spike'ların hesabın yalnız %14'üne dokunduğu (bölüm 6.4).
+
+**Güncel v2 mimarisinde spike'ların yeri:**
+- Dikkat: Q, K float + RoPE; V = spike(zar(W_v·x)); çıkış W_o float.
+- FFN: a = spike(zar(W_1·x)), b = spike(zar(W_2·x)), h = a·b (ikili VE), çıkış W_3·h float.
+- Yani ikili giriş alan büyük çarpımlar yalnız W_3 ve dikkatin V ile ağırlıklı toplamı. W_q, W_k, W_v, W_o, W_1, W_2 ve çıkış katmanı float giriş alıyor.
+
+**Sıradaki mimari (karar aşamasında, bölüm 11):** Spike'ları büyük çarpımların girişine taşımak, VE darboğazı yerine çok seviyeli (tamsayı) spike, ölü nöron sigortası.
+
+---
+
+## 5. Karar kaydı
+
+Durum: **Geçerli**, **Yerini aldı** (yerine geçen kararla), **Kapandı**.
+
+| # | Tarih | Karar | Gerekçe ve alternatifler | Durum |
+|---|---|---|---|---|
+| K01 | 2026-10-27 | DirectML'de optimizatör SGD (momentum 0,9, foreach=False) | Adam, DirectML'de `aten::lerp` desteklenmediği için her adımda CPU'ya düşüyordu; SGD aynı doğrulukta (%93,79) ve %5 hızlı. | Kapandı: DirectML bırakıldı (K22), eğitim AdamW ile GPU'da |
+| K02 | 2026-10-27 | Karakter LM'de One-Hot → LIF ile başla, alt-kelimede Embedding → Spike | Hızlı prototip ve seyrekliği doğrudan görmek. | Kapandı |
+| K03 | 2026-10-27 | Önce sabit pencereli spiking RNN, sonra Spikformer/SpikeGPT tarzı | Aşamalı karmaşıklık. | Yerini aldı: K14 (hibrit dikkat) |
+| K04 | 2026-10-28 | Stage 2'de CPU (DirectML'den 8× hızlı: 61 ms'ye karşı 492 ms/adım) | 32 adımlık ardışık LIF döngüsü GPU'da paralelleşmiyor, çekirdek başlatma yükü kazancı yutuyor. | Kapandı |
+| K05 | 2026-10-28 | Klasik Transformer yerine SNN omurgası | Olay tabanlı seyrek ateşleme, çarpma yerine toplama, düşük enerji; tüketici donanımı ve edge hedefi. | **Geçerli** (proje kimliği; K25 ile pekiştirildi) |
+| K06 | 2026-10-28 | En az ~10M parametre | 275K modelin platosu. | Kapandı (modeller büyüdü) |
+| K07 | 2026-10-28 | Byte-level BPE tokenizer | Karakter seviyesi 32'lik pencerede 5–6 kelime görüyordu; BPE aynı pencerede 4–5 kat geniş anlam. | **Geçerli** (16K BPE v2) |
+| K08 | 2026-10-29 | 500 adımda bir checkpoint, son 3 tutulur, `--resume`; uzun yerel eğitimde UPS | Kesintide ilerleme kaybı. | **Geçerli** (adım sıklığı config'te) |
+| K09 | 2026-11-09 | LIF çekirdeğinde Rust (PyO3 + Rayon), Cython'dan aşamalı geçiş; uzun vadede saf Rust motor (Faz 3) | Rust %18 hızlı, bellek güvenli, derleme zinciri sade. | Faz 1–2 yerini aldı (eğitim GPU'ya geçti); **Faz 3 geçerli → K27** |
+| K10 | 2026-11-05 | Eşik 1,0 → 0,5, nöron başına hedef oran + asimetrik ölü nöron cezası | Stage 6'da nöronlar ölüyordu. | Yerini aldı: K19 |
+| K11 | 2026-11 | Kaggle ve TPU denemeleri | Ücretsiz GPU/TPU kotası. | Yerini aldı: K16 (yalnız Colab) |
+| K12 | 2026-11 | Çok hesaplı Colab orkestratörü | Kotaları birleştirmek. | **Yerini aldı:** K15 (kurallara aykırı) |
+| K13 | 2026-11-25 | Tam spike dikkat (SSA) denendi | SNN'in en saf hâli. | Kapandı: kalite çok düşük (M07) |
+| K14 | 2026-11-26 | Hibrit dikkat: float Q/K, spike V | Dikkat skorları float kalınca kalite korunur. | **Geçerli** (yeniden değerlendirilecek, bölüm 11) |
+| K15 | 2026-12-08 | Colab yalnız tek hesap | Koşullar. | **Geçerli** |
+| K16 | 2026-12-09 | Hesaplama yalnız Colab; kullandıkça öde | Kaggle oturum yönetimi zahmetli; Colab CLI ile otomasyon. | **Geçerli** |
+| K17 | 2026-12-08 | Bağlam 4096 | 8192 Pi 3'ün 1 GB belleğine sığmaz; 512 önerisi reddedildi. | **Geçerli** |
+| K18 | 2026-12-08 | `lif3` kaldırıldı, FFN çıkışı float; RoPE; ağırlık bağlama | Stage 8'in bilgi darboğazı ve konum sorunu. | **Geçerli** |
+| K19 | 2026-12-09 | v2 için katman oranı düzenleyicisi (hedef + isteğe bağlı ölü nöron cezası), varsayılan kapalı | Oranı ölçmek ve gerekirse korumak. | Değerlendirildi (M10–M11) → K26 |
+| K20 | 2026-12-09 | Kapalı/özel lisanslı model çıktısıyla eğitim yok; beyaz liste | Lisanslar (bölüm 2). | **Geçerli** |
+| K21 | 2026-12-09 | Model boyutu 100–150M | 500M Pi 3'e sığmaz, bütçeyi aşar. | Yeniden değerlendiriliyor (K28) |
+| K22 | 2026-12-16 | RX 580 + DirectML ile yerel eğitim yok | Ölçüm ~2k tok/s; Colab L4'ün ~50'de biri. | **Geçerli** |
+| K23 | 2026-12-15 | Ön eğitim verisi v4: 5B token, lisansı temiz açık kaynaklar, önce LLM'siz | Bütçe; 10B tek koşuda ~22 USD ve 3 tekrar planıyla fazla. | **Geçerli** |
+| K24 | 2026-12-16 | Büyük modelden önce 17M ile reçete doğrulama (düzenleyicili / düzenleyicisiz / dense) | Ucuz ablasyon. | Tamamlandı (M10–M12) |
+| K25 | 2026-12-21 | Dense yalnız kontrol ve öğretmen; "dense eğit + çıkarımda seyrelt" yolu reddedildi | SNN kimliği (bölüm 2). | **Geçerli** |
+| K26 | 2026-12-21 | Oran hedefi zorlanmaz; yalnız ölü nöron sigortası (önerilen ara yol) | M11 kendiliğinden seyrek ama %6 ölü nöron; M10'da ölü yok ama %20 hedef enerji avantajını azaltıyor. | Önerildi, sıradaki 17M deneyinde |
+| K27 | 2026-12-21 | Eğitim PyTorch'ta (GPU) kalır; Pi için PyTorch'suz, Rust ile yazılmış çıkarım motoru | PyTorch spike'ları float çarpıyor, seyreklikten yararlanmıyor, ~400 MB çalışma zamanı yükü getiriyor. Seyrek "aktif satırları topla" CPU'da 3–11× hızlı (6.4). Rust tek ikili dosya, ARM'a kolay derlenir; K09 Faz 3'ün gerçekleşmesi. Cython Pi'de Python ister ve AVX2 kodu ARM'da derlenmez. | **Geçerli** |
+| K28 | 2026-12-21 | 10B token'a çıkılmaz; 5B içinden en kaliteli ~2B CS ağırlıklı alt küme seçilir; ~50M son model değerlendirilir | 83 birim ≈ 30 saat L4 ≈ 107M ile ~2B token (6.4'teki hız tahmini). Darboğaz hesap; uzman model için kalite > hacim. | Önerildi |
+| K29 | 2026-12-22 | Depo temizliği: eski kod `arsiv-stage1-9` etiketinde, çalışma alanında yalnız güncel kod; tek hafıza belgesi (bu dosya) | Depo karmaşası ve eski kuralların unutulması. | **Geçerli** |
+
+---
+
+## 6. Deneyler ve ölçümler
+
+### 6.1 Stage 9 SFT değerlendirmesi (2026-12-09)
+Set: `data/eval/prompts_v1.jsonl` (100 istem: TR/EN CS, kod, küçük sohbet, persona, bilinemez, çok turlu). Model M09-SFT, en fazla 200 token, top-k 40, top-p 0,9.
+
+| Ayar | Durma % | Ort. token | Tekrar (4-gram) | Kod geçti % | Çekince % |
+|---|---|---|---|---|---|
+| t=0,3, rp=1,1 | 61 | 115 | 0,354 | 10 | 0 |
+| t=0,7, rp=1,1 | 78 | 104 | 0,145 | 0 | 0 |
+| t=0,7, rp=1,3 | 64 | 139 | 0,019 | 5 | 0 |
+| t=0,7, rp=1,1, 3-gram yasağı | 85 | 101 | 0 | 5 | 0 |
+| **t=0,7, rp=1,2, yalnız üretilen kısma ceza** | **93** | **68** | **0,032** | 5 | 0 |
+
+Sonuç: tekrar döngüsü ayarla çözülüyor (sohbet varsayılanı son satır). Anlam ayarla çözülmüyor: CS açıklamaları yanlış, soru bazen aynen geri yazılıyor, persona kartı kullanılmıyor, bilinemez sorulara uydurma. Bu tablo sonraki modeller için taban çizgisidir.
+
+### 6.2 17M ablasyonu (M10–M12, 18–19 Aralık, L4)
+Ortak: 384 boyut, 6 blok, 6 başlık, FFN 1024, ağırlık bağlı, 4096 bağlam, adım başına 32K token, 30.518 adım = 1,0B token, lr 1e-3, AdamW, bf16, compile. Üç koşu tek oturumda ~8,3 saat, ~23 birim.
+
+| Model | Genel val | tr | en | code | qa | Spike | Eğitim hızı |
+|---|---|---|---|---|---|---|---|
+| M10 düzenleyicili | 3,078 | 3,66 | 3,62 | 1,88 | 3,15 | %20 | 94k tok/s |
+| M11 düzenleyicisiz | 3,053 | 3,64 | 3,59 | 1,86 | 3,12 | ~%6 (başta ~%26) | 95k tok/s |
+| M12 dense | **2,704** | 3,25* | 3,24* | 1,57* | 2,81* | — | 133k tok/s |
+
+*26.000. adım ölçümü. Gözlemler: düzenleyici kalite kazandırmadı; dense ile fark eğitim boyunca ~0,35'te sabit kaldı; hibritin son 4.000 adımdaki iyileşmesi ~0,01.
+
+Nöron sağlığı (v4 doğrulamasından 4×2048 token, 14.592 spike nöronu):
+
+| Model | Ortalama ateşleme | Ölü (<%0,1) | Çok seyrek (<%2) | Katman deseni |
+|---|---|---|---|---|
+| M10 | %19,7 | %0 | %4,1 | Her katman ~%20 |
+| M11 | %6,3 | %6,4 | %50,6 | V ~%16–26, FFN a/b %1–9 |
+
+Örnek çıktılar (aynı tohum, `scripts/sample_small.py`): üçü de Türkçe dilbilgisini büyük ölçüde tutturuyor, olgular uydurma (17M için beklenen). Dense `def fibonacci(n):` istemine Python biçiminde (mantığı yanlış) gövde yazdı; spike modeller C yorumlarına veya alakasız metne kaydı. Dense teknik soruyu teknik dille sürdürdü, spike modeller forum sohbetine kaydı.
+
+### 6.3 Örnekleme ayarları
+Sohbet varsayılanı: sıcaklık 0,7, top-k 40, top-p 0,9, tekrar cezası 1,2 yalnız üretilen kısma (6.1).
+
+### 6.4 CPU çıkarım ölçümü (2026-12-21)
+`scripts/bench_cpu.py`. Ryzen 5 5600G, 4 iş parçacığı (Pi 3 çekirdek sayısı), PyTorch 2.4 fp32, 256 token istem + 128 token greedy üretim.
+
+| Model | İstem işleme tok/s | Üretim tok/s | w3 girişinde spike | V spike |
+|---|---|---|---|---|
+| M10 | 5.344 | 118 | %4,6 | %20,3 |
+| M11 | 5.709 | 118 | %1,6 | %20,1 |
+| M12 dense | 6.557 | 141 | — | — |
+
+- Ağırlıklar fp32 65 MB, int8 16 MB; süreç belleği ~470–550 MB (çoğu PyTorch çalışma zamanı).
+- PyTorch spike'ları float çarptığı için spike modeller dense'ten ~%16 yavaş.
+- Token başına 16,9M çarpma-toplamanın yalnız 2,4M'i (%14, W_3) ikili giriş alıyor. Seyreklik tam kullanılsa bile kazanç en fazla ~%14: **güncel mimari hesap açısından adı SNN olan bir dense model.**
+- W_3 girişi iki spike'ın VE'si olduğundan aşırı seyrek (M11'de 1024 nöronun ~16'sı): FFN çıkışı birkaç satırın toplamına sıkışıyor. Dense ile kalite farkının olası nedeni.
+- Mikro ölçüm, ikili girişli matris-vektör çarpımı, "yalnız aktif satırları topla" ile yoğun float çarpım (sıradan PyTorch):
+
+| Şekil (f→d) | %1,6 spike | %4,6 spike | %20 spike |
+|---|---|---|---|
+| 1024→384 (17M FFN) | 3,75× | 3,20× | 2,00× |
+| 3072→768 (107M FFN) | 10,84× | 8,36× | 3,18× |
+
+Sonuç: özel donanım olmadan CPU'da seyrek spike gerçek hız kazandırıyor ve model büyüdükçe kazanç artıyor. Tezin kanıtı için spike'lar büyük çarpımların girişine taşınmalı ve çıkarım bunu kullanan bir motorla yapılmalı (K27).
+
+Büyük model eğitim hızı tahmini (ölçülmedi): 107M, 4096 bağlamda token başına hesap 17M'nin ~4,8 katı → L4'te ~20k tok/s. 83 birim ≈ 30 saat ≈ ~2B token.
+
+### 6.5 Hızlandırma çekirdekleri
+- **Cython LIF (OpenMP) ve Rust LIF (Rayon)**, B=16, T=32, H=1400 (Kasım 2026): ileri 1,709 / 1,498 ms, geri 1,254 / 1,018 ms; Rust toplamda %18 hızlı, çıktılar `atol=1e-5` içinde birebir.
+- **Cython AVX2 GEMM**: Ekim 2026'da eğitimde PyTorch `nn.Linear`'ın (MKL/BLAS) 4,59× gerisinde kaldığı için modelde kapatıldı. Aralık 2026 ölçümü: tek token'da PyTorch'tan ~%35 hızlı (25 µs'ye karşı 37 µs), toplu işlemde ~%45 yavaş.
+- **Neden kullanılmaz oldular:** Stage 4'te eğitim Colab GPU'ya geçti; CPU çekirdekleri GPU'da çalışmaz. LIF çıkarımda darboğaz değil (eleman eleman işlem). GEMM yoğun float yapıyor, spike seyrekliğinden yararlanmıyor. AVX2 yalnız x86'da var, Pi 3 ARM/NEON. Asıl ihtiyaç "ikili girişte aktif satırları topla" çekirdeği; bu K27'deki Rust motorunda yazılacak.
+
+### 6.6 Donanım denemeleri
+- DirectML (RX 580): MNIST'te Adam CPU'ya düşüyordu (K01). 17M dil modelinde ~2k tok/s, kullanışsız (K22).
+- TPU v5e (Colab, Kasım): snntorch ve model uyumluluğu için denendi, kalıcı kullanılmadı.
+- Kaggle T4×2 (Stage 5–6): commit modu ile 9 saatlik oturumlar; yönetimi zahmetli bulundu (K16).
+
+---
+
+## 7. Veri ve tokenizer geçmişi
+
+| Sürüm | Tarih | İçerik | Boyut | Kullanan |
+|---|---|---|---|---|
+| v1 derlem | 2026-10-27 | 16 kategorili açık CS derlemi: Python/C/C++/Cython belgeleri, OSTEP, Bottom-Up CS, Dive into Systems, GC makaleleri, ders notları | 92 MB, karakter: 83,9M eğitim + 9,3M doğrulama token | M02 |
+| v2 | 2026-10-30 | Türkçe ve kodla genişletilmiş derlem, BPE 8192 | — | M03–M04 |
+| v3 | 2026-11-02 | Dengeli karışım: %55 kod, %15 TR, %15 FineWeb, %10 arXiv, %5 yerel; BPE 16K | 936M token | M05–M07 |
+| v3b / v3c | 2026-11-10 / 11-26 | Akışla 2B token'a tamamlandı | 2,0B token | M08–M09 |
+| **v4** | 2026-12-15/16 | Lisansı temiz açık kaynaklar: FineWeb-Edu %32, izin verici lisanslı kod %25, FineWeb2-HQ Türkçe %19, Vikipedi EN %9, Stack Exchange CS %9, Vikipedi TR %3, arXiv CS %2, yerel %1 | **4,99B eğitim + 11,4M doğrulama token** | M10–M12 ve sonrası |
+
+v1–v3c dosyaları 2026-12-22'de diskten silindi (onayla); üretim kodu arşiv etiketinde. v3'teki CodeParrot kodunun lisansı karışıktı; v4'te dosya başına izin verici lisansla değiştirildi.
+
+**Tokenizer:** karakter seti (460 → 530 sembol, `<unk>` dahil) → byte-level BPE 8192 (v1) → **byte-level BPE 16384 (v2, 2026-10-31, hâlâ kullanılıyor)**, `data/processed/tokenizer_bpe_v2.json`. Sohbet için özel token'lar: `<system>`, `<user>`, `<assistant>`, `<endoftext>`.
+
+**SFT verisi:**
+- `data/sft/train.jsonl`: 500 örnek (Ekim 2026, M04 dönemi).
+- `train_stage9.jsonl`: 8000 satır ama yalnız 38 benzersiz; ezberletir, **kullanılmaz**.
+- 70.511 eğitim + 1.458 doğrulama (2026-12-09): OASST2 (Apache-2.0) + Turkish-Alpaca / Turkish-CodeAlpaca. Alpaca kaynağı OpenAI ile üretildiği için risk kullanıcı kararıyla kabul edildi; Dolly-15k ve üretimi belirsiz setler alınmadı.
+- Ayrıntı, kaynak lisansları ve LLM ile üretim planı: [docs/VERI.md](docs/VERI.md).
+
+---
+
+## 8. Hesaplama altyapısı ve maliyet
+
+| Dönem | Ortam | Not |
+|---|---|---|
+| Ekim | Yerel CPU + RX 580 (DirectML) | M01–M03 |
+| Ekim sonu | Colab T4 | M04 |
+| Kasım | TPU v5e denemeleri, Colab T4, Kaggle T4×2 | M05–M07; çok hesaplı orkestratörler (bırakıldı, K12) |
+| Kasım sonu–Aralık | Colab A100 | M08, M09 (~44 birim), SFT (~15 birim, bir kısmı Drive onayı beklerken boşa) |
+| 18–19 Aralık | Colab L4 (A100 kapasitesi yoktu) | M10–M12, ~23 birim, ölçülen ~2,7–2,8 birim/saat |
+
+- Colab otomasyonu `colabapi` + `google-colab-cli` ile (kurulum ve kullanım [docs/CALISTIRMA.md](docs/CALISTIRMA.md)).
+- Google AI Pro planında Colab yok. Öğrenci kampanyası 100 birimi 90 gün geçerli. Türkiye fiyatı: 100 birim = 165,60 TL (2026-12). 2026-12-16'da 100 birim alındı; 2026-12-19 itibarıyla bakiye **83,83 birim**.
+- Colab'dan Drive bağlantısı CLI ile 18 Aralık'ta önce HTTP 400 verdi; doğru OAuth bağlantısıyla çözüldü. Drive'sız mod (`--no-drive`) da mevcut.
+
+---
+
+## 9. Kod tabanı geçmişi ve arşiv
+
+**Arşiv etiketi:** `arsiv-stage1-9` (2026-12-22). Temizlikten önceki her şey bu etikette. Geri almak için:
+
+```powershell
+git show arsiv-stage1-9:src/mergen/models/snn_lm_bpe.py
+git checkout arsiv-stage1-9 -- src/mergen/cython_ext
+```
+
+**2026-12-22 temizliğinde çalışma alanından kaldırılanlar** (hepsi etikette):
+
+| Ne | Neydi | Neden kaldırıldı |
+|---|---|---|
+| `models/snn_mnist.py`, `snn_lm.py`, `snn_lm_bpe.py`, `spike_transformer.py`, `hybrid_lif_attn.py` | M01–M08 mimarileri | Güncel değil; M01–M08 ağırlıklarını yüklemek için etiketten alınır |
+| `cython_ext/` (fast_lif, fast_gemm) | Projenin ilk hızlandırma katmanı; PyTorch'a muhtaç olmamak için yazıldı | Bölüm 6.5. Amaç (PyTorch'suz çalışma) K27'deki Rust çıkarım motoruyla sürüyor |
+| `rust_ext/` | Rust LIF çekirdeği (PyO3) | Aynı; Rust tecrübesi motora taşınacak |
+| ~95 script | Tek seferlik Colab/TPU/Kaggle orkestratörleri, eski aşama başlatıcıları, demo ve teşhis scriptleri | Tek seferlikti; çoğu çok hesaplı akışa aitti (K12). Git'te hiç olmayan ~18'i kalıcı silindi |
+| `configs/stage1…9`, `default.yaml` | Eski koşu yapılandırmaları | Silinen verilere işaret ediyorlardı; reçeteler bölüm 3'te |
+| `docs/` altındaki 13 belge, `reports/`, `notebooks/` | Tarihçe, ADR, mimari, yol haritası, kontrol listesi, değerlendirme, Kaggle rehberleri | İçerikleri bu dosyaya, [docs/VERI.md](docs/VERI.md) ve [docs/CALISTIRMA.md](docs/CALISTIRMA.md)'ye birleştirildi |
+| DirectML desteği, `torchvision`, `cython` bağımlılıkları | — | K22 |
+
+Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aşamaların ara checkpoint'leri (~4,3 GB), geçici yükleme parçaları ve iç içe depo kopyası.
+
+---
+
+## 10. Bilinen sorunlar ve teknik borç
+
+- Spike'lar hesabın yalnız %14'ünde (6.4); VE darboğazı.
+- Zar potansiyelinde sıfırlama yok: makalede "LIF benzeri sızıntılı birikim" olarak tanımlanmalı.
+- `snntorch` bağımlılığı yalnız eşik parametresini tutmak için (`snn.Leaky`); yeni mimaride kaldırılacak.
+- Kod adları tarihsel: `hybrid_lif_attn_v2.py`, `HybridLIFTransformerV2`, `stage9b_*` dosya adları. Yeni mimariyle birlikte yeniden adlandırılacak (aynı anda iki kez kırılmasın diye şimdi dokunulmadı).
+- Pi 3 kartı yok; gerçek Pi hızı ve enerji ölçülemedi. BAP bütçesine kalem olarak yazılabilir.
+- `train_sft.py` testleri eski modele bağlıydı ve kaldırıldı; SFT yolu yeni mimaride testle yeniden korunmalı.
+
+---
+
+## 11. Açık sorular ve sıradaki adımlar
+
+1. **Yeni spike mimarisi (17M, ~3 saat, ~8 birim):** spike'ları W_q/W_k/W_v/W_o ve W_1/W_2 girişlerine taşımak; VE yerine çok seviyeli (0–4 tamsayı) spike, çıkarımda ikili spike'a açılır; ölü nöron sigortası (K26). Ölçüt: dense ile fark ve çarpmasız hesap oranı.
+2. **Rust çıkarım motoru (K27):** int8 ağırlık, KV cache, tokenizer, seyrek "aktif satırları topla" çekirdeği, NEON; doğruluk PyTorch çıktısıyla birebir test edilir; ARM'a çapraz derleme.
+3. **Veri:** 5B içinden ~2B'lık kaliteli CS ağırlıklı alt küme (K28).
+4. **Büyük model:** boyut (~50M mı 107M mi) yeni mimari sonuçlarına ve bütçeye göre.
+5. Sonra: SFT verisi (Türkçe dahil), RAG (persona hafızası), araç çağırma, Pi 3 ölçümü, robot.
+
+Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyle ilgisi yok).
+
+---
+
+## 12. Günlük
+
+**2026-10-06** — Depo açıldı.
+
+**2026-10-27** — Proje iskeleti (uv, PyTorch 2.4.1, snntorch, DirectML). M01 MNIST %93,8. Adam vs SGD raporu (K01). Açık CS derlemi 92 MB'a çıkarıldı.
+
+**2026-10-28** — Karakter veri hattı ve M02 (val 2,66). Plato → K06, K07. BPE 8192 tokenizer, M03 BpeSNNLM. Cython LIF ve AVX2 GEMM çekirdekleri.
+
+**2026-10-29** — Ağırlık bağlama, Adam'lı 6,59M, adım düzeyinde checkpoint ve otomatik devam (K08).
+
+**2026-10-30** — SFT hattı, özel token'lar, Gradio sohbet arayüzü. Türkçe/kod derlemi genişletildi, tokenizer yeniden eğitildi. M04 Colab T4'te tamamlandı.
+
+**2026-10-31** — Akışlı derlem hattı, **16K BPE tokenizer v2**.
+
+**2026-11-02/04** — M05 (21M): TPU v5e yapılandırması, v3 dengeli karışım, T4 ve Kaggle devam akışları.
+
+**2026-11-04/10** — M06 (50M): ölü nöron sorunu, eşik 0,5, düzenleyici (K10). sqlite-vec ile yerel RAG hattı. Kaggle commit modu.
+
+**2026-11-09** — Cython vs Rust LIF ölçümü (K09).
+
+**2026-11-23** — Hafif ağırlık checkpoint'leri ve otomatik yerel eşitleme.
+
+**2026-11-25** — M07 Spike Transformer (SSA), spike ~%46.
+
+**2026-11-26 / 12-01** — M08 hibrit v1 (100M): derlem 2B token'a tamamlandı (v3c), A100 bf16/SDPA iyileştirmeleri, token tabanlı devam.
+
+**2026-12-08** — M09 hibrit v2: RoPE, float FFN çıkışı, ağırlık bağlama, 4096 bağlam, token ekseninde zar; hızlı spike + compile (26k → ~122k tok/s). Başlatma hatası (ilk kayıp 668) `std=0.02` ile düzeltildi, eğitim "9b" adıyla sıfırdan başladı. Colab tek hesap kuralı (K15). Colab başlat/nöbet/eşitle scriptleri.
+
+**2026-12-09** — SFT verisi açık kaynaklardan (70,5k), M09-SFT val 2,206. Lisans kararları (K20). Yol haritası: model boyutu 100–150M (K21), sıra konuşma → veri → RAG → araç çağırma; persona kartı + persona hafızası (RAG) tasarımı. v2 için spike düzenleyicisi (K19), 100 istemlik sabit değerlendirme seti ve üretim ayarı taraması (6.1). OpenRouter ile lisans beyaz listeli veri üretim kodu.
+
+**2026-12-15** — Bütçe: önce LLM'siz açık veri, hedef 5B token (K23). Groq ücretsiz katmanı 14 Aralık'ta 100 istek/güne düştü.
+
+**2026-12-16** — v4 toplandı: 4,99B token, yerel PC'de ~75 dk, ücretsiz. 17M deneyleri hazırlandı (K24); PyTorch 2.4 `F.pad` geri yayılım hatası `torch.cat` ile giderildi. RX 580 ölçümü (K22). 100 Colab birimi alındı.
+
+**2026-12-18/19** — A100 kapasitesi yok (503), L4 ile M10–M12 eğitildi (23:23–07:40). Drive bağlantısı CLI'da HTTP 400 → doğru OAuth bağlantısıyla çözüldü; Drive'sız mod ve parçalı yükleme yazıldı. Nöbetçi ve eşitleme scriptleri kendiliğinden oturumu kapattı. Bakiye 83,83.
+
+**2026-12-21** — Üç modelden örnek çıktı ve nöron sağlığı analizi (6.2). Kullanıcı: SNN kimliği korunur, dense yalnız kontrol (K25). 10B veri bütçeye sığmıyor (K28). CPU ölçümü: spike'lar hesabın %14'ünde, seyrek toplama 3–11× hızlı (6.4). Eski Cython/Rust kodu incelendi: güncel modelde kullanılmıyor, Pi'de çalışmaz; Rust çıkarım motoru kararı (K27).
+
+**2026-12-22** — Depo temizliği (K29): `arsiv-stage1-9` etiketi; eski modeller, Cython/Rust çekirdekleri, ~95 script, eski config ve belgeler çalışma alanından kaldırıldı; `train_lm.py`, `generate.py`, `lm_trainer.py` yalnız güncel modele sadeleştirildi (`CharDataset` → `TokenDataset`); DirectML desteği kaldırıldı. Disk: eski veri (~11 GB) ve ara checkpoint'ler (~4,3 GB) silindi, boş alan 31 → 46 GB. Tek hafıza belgesi (bu dosya) ve ajan kuralları ([AGENTS.md](AGENTS.md)) yazıldı.

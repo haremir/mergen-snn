@@ -1,50 +1,64 @@
-# Küçük model eğitimini izleme (Aşama 2b)
+# Çalıştırma rehberi
 
-Bu not, eğitimi izleyen her araç (Claude Code, Antigravity'deki ajan) ve Harun için.
-Komutlar depo kökünden (`C:\Users\PC\Desktop\mergen-snn`) ve proje Python'uyla
-(`.venv\Scripts\python.exe`) çalıştırılır.
+Komutlar depo kökünden (`C:\Users\PC\Desktop\mergen-snn`) ve proje Python'uyla (`.venv\Scripts\python.exe`) çalıştırılır. Kurallar [AGENTS.md](../AGENTS.md), gerekçeler [HAFIZA.md](../HAFIZA.md).
 
-## Kurallar
+## Kurulum
+```powershell
+uv sync
+.venv\Scripts\python.exe -m pytest tests -q
+```
 
-- Tek Colab hesabı: harunemirhan826@gmail.com. Başka hesaba geçilmez, ikinci oturum açılmaz.
-- Oturum adı: `mergen-small`. Kuyruk: `s1_hybrid_reg` → `s1_hybrid` → `s1_dense` (her biri 1B token, 4096 bağlam, ~17M parametre).
-- Eğitim sürerken yalnız okuma ve indirme yapılır. Kod, yapılandırma veya Colab oturumu değiştirilmez.
+Colab komut satırı aracı (bir kez): `colabapi` + `google-colab-cli>=0.8.1`, `UV_TOOL_DIR=C:\Users\PC\.uv-tools` altına kurulu (`C:\Users\PC\.uv-tools\bin\colabapi.exe`). `scripts/colab_common.py` önce `COLABAPI_BIN` ortam değişkenine, sonra PATH'e, sonra bu yola bakar. Giriş ve Drive onayını kullanıcı kendi terminalinde yapar; Drive OAuth bağlantısı doğrudan CLI çıktısından açılmalıdır.
 
-## 18 Aralık durumu: Drive'sız mod
+## Eğitim (yerelde deneme)
+```powershell
+.venv\Scripts\python.exe scripts\train_lm.py --config configs\small\s1_hybrid.yaml --device cpu --max_steps 10
+```
+- Koşu adı `training.run_name`; kayıtlar `checkpoints/<koşu>_step*.pt`, `_best.pt`, `_final.pt`.
+- `--resume` kaldığı yerden sürdürür. Birden çok yapılandırma: `scripts/run_queue.py` (bitmiş koşuyu atlar).
 
-- A100 kapasitesi yoktu (HTTP 503), oturum **L4** ile açıldı (~2,7 birim/saat).
-- Colab CLI ile Drive bağlanamadı (HTTP 400), bu yüzden `--no-drive` modu kullanılıyor:
-  - Eğitim verisi bilgisayardan 20 MB'lık parçalarla yüklendi.
-  - Kayıtlar VM diskinde `/content/mergen_out/checkpoints`, log `/content/mergen_out/train.log`.
-  - **VM düşerse yalnız bilgisayara indirilmiş kayıtlar kalır.** Bu yüzden `small_sync.py` sürekli çalışmalı.
+## Eğitim (Colab)
+Küçük deney kuyruğu (17M, üç koşu):
+```powershell
+.venv\Scripts\python.exe scripts\colab_small.py --gpu A100
+```
+A100 yoksa `--gpu L4`. Drive bağlanamazsa `--no-drive` (veri bilgisayardan 20 MB'lık parçalarla yüklenir, kayıtlar VM diskinde kalır; VM düşerse yalnız indirilmiş kayıtlar kalır).
 
-## Sürekli çalışan iki süreç
+Tek yapılandırma: `scripts/colab_start.py --gpu A100 --config <yaml>`. SFT: `scripts/colab_sft.py --gpu A100 --base <pretrain dosyası>`.
 
+### İzleme (eğitim sürerken iki süreç)
 Oturumu açık tutar, çökerse kuyruğu sürdürür, bitince son kayıtları indirip oturumu kapatır:
-
 ```powershell
 .venv\Scripts\python.exe scripts\small_keepalive.py --no-drive
 ```
-
-30 dakikada bir durum yazar ve yalnız en güncel kayıtları `checkpoints/` altına indirir:
-
+30 dakikada bir durum yazar ve yalnız en güncel kayıtları indirir:
 ```powershell
 .venv\Scripts\python.exe scripts\small_sync.py --no-drive
 ```
+(`--no-drive` yalnız Drive'sız modda.) Çıktılar `logs/small_keepalive.log`, `logs/small_sync.log`. Tek koşu için genel karşılıkları `scripts/colab_keepalive.py` ve `scripts/colab_sync.py`.
 
-Çıktıları: `logs/small_keepalive.log`, `logs/small_sync.log`.
+Kurallar: tek hesap; eğitim sürerken yalnız okuma ve indirme; kod, yapılandırma veya oturum değiştirilmez.
 
-Oturum tamamen düşerse kurulumu baştan yapmak için (veri yeniden yüklenir):
+Neye bakılır:
+- `VAL alanlar | tr=.. en=.. code=.. qa=..` satırları düşmeli.
+- `spk=` spike oranı; %2'nin altı ölü nöron belirtisi.
+- `loss` NaN olursa veya 30 dakikadan uzun yeni satır gelmezse kullanıcıya haber verilir.
+- Bilgisayar uyursa iki süreç de durur.
 
-```powershell
-.venv\Scripts\python.exe scripts\colab_small.py --session mergen-small --gpu L4 --no-drive
-```
+## Değerlendirme ve ölçüm
+| Ne | Komut |
+|---|---|
+| Metin üret | `scripts\generate.py --checkpoint checkpoints\s1_hybrid_final.pt --prompt "def fib(n):"` (sohbet modeli için `--chat`) |
+| Modelleri aynı istemlerle karşılaştır | `scripts\sample_small.py --runs s1_hybrid_reg s1_hybrid s1_dense` |
+| Sabit değerlendirme seti | `scripts\eval_model.py --checkpoint <dosya> --tag <etiket>` → `runs/eval/` |
+| CPU hız, bellek, spike ve seyrek hesap ölçümü | `scripts\bench_cpu.py` (Pi'de de çalışır; `--threads`, `--runs`) |
+| Sohbet arayüzü | `scripts\chat_ui.py --checkpoint <sft dosyası>` |
 
-## Neye bakılır
-
-- `VAL alanlar | tr=.. en=.. code=.. qa=..` satırları: her 2000 adımda bir gelir, düşmeli.
-- Spike oranı: `s1_hybrid_reg` için ~%20 civarında kalmalı; %2'nin altı ölü nöron demek.
-- `loss` NaN olursa veya 30 dakikadan uzun yeni satır gelmezse Harun'a haber ver.
-- Bilgisayar uyursa iki süreç de durur; keepalive bunu engellemeye çalışır.
-
-Karar ölçütleri: [KUCUK_MODEL.md](KUCUK_MODEL.md).
+## Veri
+| Ne | Komut |
+|---|---|
+| Ön eğitim verisi v4 | `scripts\build_pretrain_v4.py --sources ...` sonra `--mix` |
+| SFT verisi | `scripts\build_sft_data.py` → `scripts\prepare_sft_data.py` → `scripts\train_sft.py` |
+| LLM ile veri üretimi | `scripts\gen_data.py --pilot ...` (ayrıntı [VERI.md](VERI.md)) |
+| Tokenizer (16K BPE v2'yi yeniden üretmek) | `scripts\train_tokenizer_massive.py` |
+| RAG derlemi ve indeksi | `scripts\fetch_rag_corpus.py` → `scripts\build_rag_index.py` → `scripts\rag_search.py --query "..."` |
