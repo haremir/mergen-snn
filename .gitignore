@@ -1,86 +1,43 @@
-# Python bytecode
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
-
-# C extensions
-*.so
-*.pyd
-src/mergen/cython_ext/*.cpp
-
-# Rust build artifacts
-target/
-src/mergen/rust_ext/target/
-
-# Distribution / packaging
+.venv/
+.pytest_cache/
+*.egg-info/
 build/
 dist/
-eggs/
-.eggs/
-*.egg-info/
-*.egg
 
-# Virtual environments
-.venv/
-.venv-directml/
-venv/
-ENV/
-env/
+# Rust (çıkarım motoru)
+target/
 
-# Testing & caches
-.pytest_cache/
-.coverage
-htmlcov/
-
-# Jupyter Notebook
-.ipynb_checkpoints
-
-# IDEs & OS files
+# IDE / işletim sistemi
 .idea/
 .vscode/
 .DS_Store
 Thumbs.db
 
-# Project checkpoints & data (keep .gitkeep tracked)
+# Model ağırlıkları ve veri (büyük, yerel)
 checkpoints/*
 !checkpoints/.gitkeep
-
 data/raw/*
 !data/raw/.gitkeep
-
 data/processed/*
 !data/processed/.gitkeep
-!data/processed/charset.json
-!data/processed/tokenizer_bpe.json
 !data/processed/tokenizer_bpe_v2.json
-
-data/sft/*.bin
+data/sft/*
+!data/sft/train.jsonl
 data/rag.db
 data/rag_corpus/
-
-# Logs and archives
+data/gen/
+data/temp_upload_chunk.*
+runs/
+logs/
 *.log
 *.tar.gz
-runs/
 
-# Ensure uv.lock is committed
-!uv.lock
-
-# Oturum bilgisi ve gecici yukleme parcalari
+# Kişisel / gizli: herkese açık depoya asla gitmez
 scripts/.google_auth_state.json
-data/temp_upload_chunk.*
-
-# Herkese acik depoya gitmemeli (kisisel / gecici)
+.env
 docs/bap/
-a.pdf
 .agent/
-mergen-snn/
-scripts/colab_stage8_orchestrator.py
-
-# Ham SFT verisi (indirilen, lisansli)
-data/sft/raw/
-data/sft/*_v2.jsonl
-data/sft/*.bin
-data/sft/val_bin/
-data/sft/train_bin/
-data/gen/
+a.pdf

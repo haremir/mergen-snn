@@ -23,7 +23,7 @@ if hasattr(sys.stdout, "reconfigure"):
 
 TOKENIZER_PATH = repo_root / "data/processed/tokenizer_bpe_v2.json"
 STATS_MARK = "\n\n---\n⏱️ "
-CANDIDATES = ("stage9b_hybrid_100m_sft.pt", "stage8_hybrid_100m_sft.pt")
+CANDIDATES = ("stage9b_hybrid_100m_sft.pt",)
 
 
 def find_checkpoint() -> Path:

@@ -1,11 +1,10 @@
-"""Hibrit model (v1 / v2 / dense kontrol) checkpoint'ini mimarisini çıkararak yükler."""
+"""Mergen modeli (spike veya dense) checkpoint'ini, mimarisini ağırlıklardan çıkararak yükler."""
 
 from pathlib import Path
 from typing import Tuple
 
 import torch
 
-from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
 from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
 
 
@@ -24,15 +23,11 @@ def load_hybrid(path: Path, device="cpu") -> Tuple[torch.nn.Module, dict]:
         beta=ckpt.get("beta", 0.9),
         threshold=ckpt.get("threshold", 0.5),
     )
-    positions = [k for k in state if k.startswith("pos")]
-    if positions:  # v1: öğrenilen mutlak konum
-        model = HybridLIFTransformerLM(max_seq=state[positions[0]].shape[-2], **common)
-    else:  # v2: RoPE
-        model = HybridLIFTransformerV2(
-            max_seq=ckpt.get("max_seq") or ckpt.get("block_size") or 512,
-            spiking=ckpt.get("spiking", True),
-            membrane_beta=ckpt.get("membrane_beta", 0.0),
-            **common,
-        )
+    model = HybridLIFTransformerV2(
+        max_seq=ckpt.get("max_seq") or ckpt.get("block_size") or 512,
+        spiking=ckpt.get("spiking", True),
+        membrane_beta=ckpt.get("membrane_beta", 0.0),
+        **common,
+    )
     model.load_state_dict(state, strict=True)
     return model.to(device).eval(), ckpt

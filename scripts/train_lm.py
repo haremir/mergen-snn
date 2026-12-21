@@ -1,4 +1,10 @@
-"""Mergen-SNN — SNN Dil Modeli Eğitim Scripti (Stage 2 Char & Stage 3 BPE)."""
+"""Mergen dil modelini bir YAML yapılandırmasıyla eğitir (ön eğitim).
+
+    python scripts/train_lm.py --config configs/small/s1_hybrid.yaml
+
+Koşu adı `training.run_name` (yoksa config dosyasının adı); checkpoint'ler `<koşu>_step*.pt`,
+`<koşu>_best.pt`, `<koşu>_final.pt` olarak yazılır ve `--resume` ile kaldığı yerden sürer.
+"""
 
 import os
 os.environ["OMP_NUM_THREADS"] = "6"
@@ -22,10 +28,10 @@ import torch
 from torch.utils.data import DataLoader
 import yaml
 
-from mergen.data.char_dataset import CharDataset, load_charset
-from mergen.data.val_sets import build_val_sets
-from mergen.models.snn_lm import CharSNNLM
-from mergen.models.snn_lm_bpe import BpeSNNLM
+from tokenizers import Tokenizer
+
+from mergen.data.token_dataset import TokenDataset
+from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
 from mergen.training.lm_trainer import (
     eval_epoch_lm,
     get_cosine_schedule_with_warmup,
@@ -41,40 +47,16 @@ if hasattr(sys.stdout, "reconfigure"):
 logger = get_logger("mergen.train_lm")
 
 
-def load_config(config_file: Optional[str] = None) -> dict:
-    """default.yaml ve ilgili stage config dosyasını birleştirir."""
-    configs_dir = Path("configs")
-    default_cfg_path = configs_dir / "default.yaml"
-
-    if config_file:
-        stage_cfg_path = Path(config_file)
-    else:
-        # Öncelik Stage 3 BPE, yoksa Stage 2 Char
-        stage3_path = configs_dir / "stage3_bpe.yaml"
-        stage2_path = configs_dir / "stage2_char.yaml"
-        stage_cfg_path = stage3_path if stage3_path.exists() else stage2_path
-
-    config: Dict = {}
-    if default_cfg_path.exists():
-        with open(default_cfg_path, "r", encoding="utf-8") as f:
-            config.update(yaml.safe_load(f) or {})
-
-    if stage_cfg_path.exists():
-        logger.info(f"Yapılandırma yükleniyor: {stage_cfg_path}")
-        with open(stage_cfg_path, "r", encoding="utf-8") as f:
-            stage_cfg = yaml.safe_load(f) or {}
-            for k, v in stage_cfg.items():
-                if isinstance(v, dict) and k in config and isinstance(config[k], dict):
-                    config[k].update(v)
-                else:
-                    config[k] = v
-
-    return config
+def load_config(config_file: str) -> dict:
+    path = Path(config_file)
+    logger.info(f"Yapılandırma yükleniyor: {path}")
+    with open(path, "r", encoding="utf-8") as f:
+        return yaml.safe_load(f) or {}
 
 
 def main():
     parser = argparse.ArgumentParser(description="Mergen-SNN Dil Modeli Eğitimi")
-    parser.add_argument("--config", type=str, default=None, help="YAML yapılandırma dosyası yolu")
+    parser.add_argument("--config", type=str, required=True, help="YAML yapılandırma dosyası yolu")
     parser.add_argument("--max_steps", type=int, default=None, help="Epoch başına maksimum adım (override)")
     parser.add_argument(
         "--resume",
@@ -83,59 +65,19 @@ def main():
         default=None,
         help="Checkpoint'ten devam et ('auto' veya özel dosya yolu)",
     )
-    parser.add_argument("--device", type=str, default=None, help="Cihaz tercihi (cuda, auto, cpu, privateuseone)")
+    parser.add_argument("--device", type=str, default=None, help="Cihaz tercihi (cuda, auto, cpu)")
     parser.add_argument("--checkpoint_dir", type=str, default=None, help="Checkpoint klasörü (ör. Drive bağlama yolu)")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
 
-    is_bpe = (
-        cfg.get("model", {}).get("name") in ("bpe_snn_lm", "small_snn_lm", "stage5_21m")
-        or cfg.get("data", {}).get("name") == "bpe_lm"
-        or "bpe" in str(cfg.get("data", {}).get("train_bin", ""))
-        or cfg.get("model", {}).get("vocab_size", 0) > 256
-    )
-    model_name = cfg.get("model", {}).get("name", "")
-    cfg_path_str = str(args.config or "")
-    if model_name == "hybrid_lif_attn_v2" and not cfg["model"].get("spiking", True):
-        prefix = "stage9_dense_100m"
-        stage_title = "Aşama 9 kontrol: 107M yoğun (dense) Transformer"
-    elif model_name == "hybrid_lif_attn_v2" or "stage9" in cfg_path_str:
-        # "9b": hatalı başlatmayla (ilk loss ~668) üretilmiş stage9 checkpoint'lerinden devam edilmesin.
-        prefix = "stage9b_hybrid_100m"
-        stage_title = "Aşama 9: 107M Hibrit LIF + Attention v2 (RoPE + Float FFN + Weight Tying)"
-    elif model_name == "hybrid_lif_attn" or "hybrid" in cfg_path_str or "stage8" in cfg_path_str:
-        prefix = "stage8_hybrid_100m"
-        stage_title = "Aşama 8: 100M Hibrit LIF + Attention (Float QK, Spike V)"
-    elif model_name == "spike_transformer" or "spike_transformer" in cfg_path_str:
-        prefix = "stage7_spike_transformer_10m"
-        stage_title = "Aşama 7: 10M Spike Transformer (Spikformer/SpikeGPT)"
-    elif (
-        "stage6" in model_name
-        or "50m" in model_name
-        or "stage6" in cfg_path_str
-        or "50m" in cfg_path_str
-        or cfg.get("model", {}).get("embed_dim") in (768, 1400)
-    ):
-        prefix = "stage6_50m"
-        stage_title = "Aşama 6: 50M BPE SNN (Kaggle/GPU)"
-    elif "stage5" in model_name or "21m" in model_name or cfg.get("model", {}).get("vocab_size") == 16384:
-        prefix = "stage5_21m"
-        stage_title = "Aşama 5: 21M BPE SNN (TPU)"
-    elif model_name == "small_snn_lm":
-        prefix = "small_lm"
-        stage_title = "Aşama 4: Small SNN (~9M Parametre)"
-    elif is_bpe:
-        prefix = "bpe_lm"
-        stage_title = "Aşama 3: 10M BPE SNN (Mergen-Pico)"
-    else:
-        prefix = "lm"
-        stage_title = "Aşama 2: Char-SNN"
-
-    run_name = cfg.get("training", {}).get("run_name")
-    if run_name:  # deneyler kendi adıyla kaydedilsin, başka koşunun checkpoint'inden devam etmesin
-        prefix = run_name
-        stage_title = f"{stage_title} | koşu: {run_name}"
+    model_name = cfg.get("model", {}).get("name", "hybrid_lif_attn_v2")
+    if model_name != "hybrid_lif_attn_v2":
+        raise SystemExit(f"Desteklenmeyen model: {model_name} (eski modeller arsiv-stage1-9 etiketinde)")
+    is_bpe = True  # checkpoint alanı; eski yükleyicilerle uyum için
+    prefix = cfg.get("training", {}).get("run_name") or Path(args.config).stem
+    spiking = bool(cfg.get("model", {}).get("spiking", True))
+    stage_title = f"{'spike' if spiking else 'dense'} | koşu: {prefix}"
 
     logger.info("==========================================")
     logger.info(f"Mergen-SNN — {stage_title} Eğitimi")
@@ -161,26 +103,26 @@ def main():
     checkpoints_dir = Path(args.checkpoint_dir or cfg.get("paths", {}).get("checkpoints", "checkpoints"))
     checkpoints_dir.mkdir(parents=True, exist_ok=True)
 
-    block_size = int(cfg.get("data", {}).get("block_size", 128 if is_bpe else 32))
+    block_size = int(cfg.get("data", {}).get("block_size", 4096))
     batch_size = int(cfg.get("data", {}).get("batch_size", 32))
     grad_accum = max(int(cfg.get("training", {}).get("grad_accum_steps", 1)), 1)
     num_workers = int(cfg.get("data", {}).get("num_workers", 0))
     pin_memory = bool(cfg.get("data", {}).get("pin_memory", False))
 
-    embed_dim = int(cfg.get("model", {}).get("embed_dim", 512 if is_bpe else 128))
-    hidden_size = int(cfg.get("model", {}).get("hidden_size", 1024 if is_bpe else 256))
+    embed_dim = int(cfg.get("model", {}).get("embed_dim", 768))
+    hidden_size = int(cfg.get("model", {}).get("hidden_size", embed_dim))
     beta = float(cfg.get("model", {}).get("beta", 0.9))
     threshold = float(cfg.get("model", {}).get("threshold", 0.5))
     num_steps = int(cfg.get("model", {}).get("num_steps", block_size))
 
-    epochs = int(cfg.get("training", {}).get("epochs", 3 if is_bpe else 2))
-    lr = float(cfg.get("training", {}).get("learning_rate", 0.003 if is_bpe else 0.01))
+    epochs = int(cfg.get("training", {}).get("epochs", 1))
+    lr = float(cfg.get("training", {}).get("learning_rate", 0.001))
     momentum = float(cfg.get("training", {}).get("momentum", 0.9))
     foreach = bool(cfg.get("training", {}).get("foreach", False))
     clip_grad_norm = float(cfg.get("training", {}).get("clip_grad_norm", 1.0))
     warmup_steps = int(cfg.get("training", {}).get("warmup_steps", 500))
-    chars_per_token = float(cfg.get("training", {}).get("chars_per_token", 3.29 if is_bpe else 1.0))
-    optimizer_name = str(cfg.get("training", {}).get("optimizer", "sgd")).lower()
+    chars_per_token = float(cfg.get("training", {}).get("chars_per_token", 3.29))
+    optimizer_name = str(cfg.get("training", {}).get("optimizer", "adamw")).lower()
     weight_decay = float(cfg.get("training", {}).get("weight_decay", 0.1))
     precision_cfg = str(cfg.get("training", {}).get("precision", "fp32")).lower()
     eval_every_cfg = cfg.get("training", {}).get("eval_every", None)
@@ -216,104 +158,19 @@ def main():
     resume_cfg = cfg.get("training", {}).get("resume", False)
     resume_flag = args.resume if args.resume is not None else resume_cfg
 
-    # Tokenizer ve Vocab Boyutu
-    if is_bpe:
-        from tokenizers import Tokenizer
-        # Tokenizer ve Vocab Boyutu
-        import glob
-        tok_cfg = cfg.get("data", {}).get("tokenizer_path")
-        tok_path = None
-        for cand in [
-            tok_cfg,
-            data_dir / "tokenizer_bpe_v2.json",
-            data_dir / "tokenizer_bpe.json",
-        ]:
-            if cand and Path(cand).exists():
-                tok_path = Path(cand)
-                break
-        if tok_path is None:
-            kg_tok = glob.glob("/kaggle/input/**/tokenizer*.json", recursive=True)
-            if kg_tok:
-                tok_path = Path(kg_tok[0])
-                logger.info(f"Tokenizer Kaggle input'tan bulundu: {tok_path}")
-            else:
-                tok_path = Path(tok_cfg) if tok_cfg else (data_dir / "tokenizer_bpe_v2.json")
-
-        if not tok_path.exists():
-            raise FileNotFoundError(
-                f"Tokenizer dosyası bulunamadı! Aranan: '{tok_path}'. "
-                f"Lütfen dosyanın data/processed/ altında veya Kaggle input olarak eklendiğinden emin olun."
-            )
-
-        tokenizer = Tokenizer.from_file(str(tok_path))
-        vocab_size = int(cfg.get("model", {}).get("vocab_size", tokenizer.get_vocab_size()))
-
-        # Train bin arama
-        train_bin_cfg = cfg.get("data", {}).get("train_bin")
-        train_bin = None
-        for cand in [
-            train_bin_cfg,
-            data_dir / "bpe_train_v3b.bin",
-            data_dir / "bpe_train_v3.bin",
-            data_dir / "bpe_train_v2.bin",
-            data_dir / "bpe_train.bin",
-        ]:
-            if cand and Path(cand).exists():
-                train_bin = Path(cand)
-                break
-        if train_bin is None:
-            kg_train = glob.glob("/kaggle/input/**/bpe_train*.bin", recursive=True)
-            if kg_train:
-                v3_train = [f for f in kg_train if "v3" in f]
-                train_bin = Path(v3_train[0] if v3_train else kg_train[0])
-                logger.info(f"Eğitim verisi Kaggle input'tan bulundu: {train_bin}")
-            else:
-                train_bin = Path(train_bin_cfg) if train_bin_cfg else (data_dir / "bpe_train_v3.bin")
-
-        if not train_bin.exists():
-            raise FileNotFoundError(
-                f"Eğitim veri dosyası bulunamadı! Aranan: '{train_bin}'. "
-                f"Lütfen Kaggle notebook sağ panelindeki '+ Add Input' butonuna tıklayarak veri setini ekleyin."
-            )
-
-        # Val bin arama
-        val_bin_cfg = cfg.get("data", {}).get("val_bin")
-        val_bin = None
-        for cand in [
-            val_bin_cfg,
-            data_dir / "bpe_val_v3b.bin",
-            data_dir / "bpe_val_v3.bin",
-            data_dir / "bpe_val_v2.bin",
-            data_dir / "bpe_val.bin",
-        ]:
-            if cand and Path(cand).exists():
-                val_bin = Path(cand)
-                break
-        if val_bin is None:
-            kg_val = glob.glob("/kaggle/input/**/bpe_val*.bin", recursive=True)
-            if kg_val:
-                v3_val = [f for f in kg_val if "v3" in f]
-                val_bin = Path(v3_val[0] if v3_val else kg_val[0])
-                logger.info(f"Doğrulama verisi Kaggle input'tan bulundu: {val_bin}")
-            else:
-                val_bin = Path(val_bin_cfg) if val_bin_cfg else (data_dir / "bpe_val_v3.bin")
-
-        if not val_bin.exists():
-            raise FileNotFoundError(
-                f"Doğrulama veri dosyası bulunamadı! Aranan: '{val_bin}'. "
-                f"Lütfen Kaggle notebook sağ panelindeki '+ Add Input' butonuna tıklayarak veri setini ekleyin."
-            )
-    else:
-        charset_path = data_dir / "charset.json"
-        stoi, _ = load_charset(charset_path)
-        vocab_size = len(stoi)
-        train_bin = data_dir / "train.bin"
-        val_bin = data_dir / "val.bin"
+    tok_path = Path(cfg.get("data", {}).get("tokenizer_path", data_dir / "tokenizer_bpe_v2.json"))
+    tokenizer = Tokenizer.from_file(str(tok_path))
+    vocab_size = int(cfg.get("model", {}).get("vocab_size", tokenizer.get_vocab_size()))
+    train_bin = Path(cfg["data"]["train_bin"])
+    val_bin = Path(cfg["data"]["val_bin"])
+    for path in (train_bin, val_bin):
+        if not path.exists():
+            raise FileNotFoundError(f"Veri dosyası yok: {path}")
 
     use_streaming = bool(cfg.get("data", {}).get("use_streaming", True))
     logger.info(f"Veri kümeleri yükleniyor (streaming={use_streaming}): {train_bin.name} ve {val_bin.name}")
-    train_dataset = CharDataset(train_bin, block_size=block_size, stride=block_size, use_streaming=use_streaming)
-    val_dataset = CharDataset(val_bin, block_size=block_size, stride=block_size, use_streaming=use_streaming)
+    train_dataset = TokenDataset(train_bin, block_size=block_size, stride=block_size, use_streaming=use_streaming)
+    val_dataset = TokenDataset(val_bin, block_size=block_size, stride=block_size, use_streaming=use_streaming)
 
     if sys.platform == "win32":
         num_workers = 0
@@ -344,102 +201,25 @@ def main():
             if not path.exists():
                 raise FileNotFoundError(f"Doğrulama dosyası yok: {path}")
             val_loader[name] = DataLoader(
-                CharDataset(path, block_size=block_size, stride=block_size, use_streaming=use_streaming),
+                TokenDataset(path, block_size=block_size, stride=block_size, use_streaming=use_streaming),
                 batch_size=batch_size,
                 shuffle=False,
             )
-        logger.info(f"Alan bazında doğrulama: {', '.join(val_loader)}")
-    elif is_bpe and cfg.get("data", {}).get("domain_val", False):
-        val_paths = build_val_sets(val_bin, tokenizer, data_dir, window=block_size)
-        val_loader = {
-            name: DataLoader(
-                CharDataset(path, block_size=block_size, stride=block_size, use_streaming=use_streaming),
-                batch_size=batch_size,
-                shuffle=False,
-            )
-            for name, path in val_paths.items()
-        }
         logger.info(f"Alan bazında doğrulama: {', '.join(val_loader)}")
 
     # Model oluştur
-    tie_weights = bool(cfg.get("model", {}).get("tie_weights", True if embed_dim == hidden_size else False))
-    use_cython_cfg = cfg.get("model", {}).get("use_cython")
-    if use_cython_cfg is not None:
-        use_cython = bool(use_cython_cfg)
-    else:
-        use_cython = (getattr(device, "type", "") == "cpu")
-
-    if getattr(device, "type", "") in ("tpu", "privateuseone", "cuda"):
-        use_cython = False
-
-    if model_name == "hybrid_lif_attn_v2":
-        from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
-        num_blocks = int(cfg.get("model", {}).get("num_blocks", 10))
-        num_heads = int(cfg.get("model", {}).get("num_heads", 12))
-        ffn_hidden = int(cfg.get("model", {}).get("ffn_hidden", 3072))
-        max_seq = int(cfg.get("model", {}).get("max_seq", block_size))
-        model = HybridLIFTransformerV2(
-            vocab_size=vocab_size,
-            embed_dim=embed_dim,
-            num_blocks=num_blocks,
-            num_heads=num_heads,
-            ffn_hidden=ffn_hidden,
-            max_seq=max_seq,
-            beta=beta,
-            threshold=threshold,
-            spiking=bool(cfg.get("model", {}).get("spiking", True)),
-            membrane_beta=float(cfg.get("model", {}).get("membrane_beta", 0.0)),
-        ).to(device)
-    elif model_name == "hybrid_lif_attn":
-        from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
-        num_blocks = int(cfg.get("model", {}).get("num_blocks", 8))
-        num_heads = int(cfg.get("model", {}).get("num_heads", 8))
-        ffn_hidden = int(cfg.get("model", {}).get("ffn_hidden", 1024))
-        max_seq = int(cfg.get("model", {}).get("max_seq", block_size))
-        model = HybridLIFTransformerLM(
-            vocab_size=vocab_size,
-            embed_dim=embed_dim,
-            num_blocks=num_blocks,
-            num_heads=num_heads,
-            ffn_hidden=ffn_hidden,
-            max_seq=max_seq,
-            beta=beta,
-            threshold=threshold,
-        ).to(device)
-    elif model_name == "spike_transformer":
-        from mergen.models.spike_transformer import SpikeTransformerLM
-        num_blocks = int(cfg.get("model", {}).get("num_blocks", 4))
-        num_heads = int(cfg.get("model", {}).get("num_heads", 4))
-        ffn_hidden = int(cfg.get("model", {}).get("ffn_hidden", 512))
-        max_seq = int(cfg.get("model", {}).get("max_seq", block_size))
-        model = SpikeTransformerLM(
-            vocab_size=vocab_size,
-            embed_dim=embed_dim,
-            num_blocks=num_blocks,
-            num_heads=num_heads,
-            ffn_hidden=ffn_hidden,
-            max_seq=max_seq,
-            beta=beta,
-            threshold=threshold,
-        ).to(device)
-    elif is_bpe:
-        model = BpeSNNLM(
-            vocab_size=vocab_size,
-            embed_dim=embed_dim,
-            hidden_size=hidden_size,
-            beta=beta,
-            threshold=threshold,
-            tie_weights=tie_weights,
-            use_cython=use_cython,
-        ).to(device)
-    else:
-        model = CharSNNLM(
-            vocab_size=vocab_size,
-            embed_dim=embed_dim,
-            hidden_size=hidden_size,
-            beta=beta,
-            threshold=threshold,
-        ).to(device)
+    model = HybridLIFTransformerV2(
+        vocab_size=vocab_size,
+        embed_dim=embed_dim,
+        num_blocks=int(cfg.get("model", {}).get("num_blocks", 10)),
+        num_heads=int(cfg.get("model", {}).get("num_heads", 12)),
+        ffn_hidden=int(cfg.get("model", {}).get("ffn_hidden", 3072)),
+        max_seq=int(cfg.get("model", {}).get("max_seq", block_size)),
+        beta=beta,
+        threshold=threshold,
+        spiking=spiking,
+        membrane_beta=float(cfg.get("model", {}).get("membrane_beta", 0.0)),
+    ).to(device)
 
     # Parametre dökümü
     print("\n--- Model Katmanları ve Parametre Sayıları ---")
@@ -560,7 +340,7 @@ def main():
                 ckpt_data = torch.load(resume_target, map_location=map_loc, weights_only=False)
                 ckpt_embed = ckpt_data.get("embed_dim", embed_dim)
                 ckpt_hidden = ckpt_data.get("hidden_size", hidden_size)
-                is_mismatch = (ckpt_embed != embed_dim) if model_name in ("spike_transformer", "hybrid_lif_attn") else (ckpt_embed != embed_dim or ckpt_hidden != hidden_size)
+                is_mismatch = ckpt_embed != embed_dim or ckpt_hidden != hidden_size
                 if is_mismatch:
                     logger.warning(
                         f"Checkpoint model boyutları uyuşmuyor ({ckpt_embed}x{ckpt_hidden} vs {embed_dim}x{hidden_size}). Sıfırdan başlanıyor."

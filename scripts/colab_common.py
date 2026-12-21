@@ -16,7 +16,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LOCAL_CKPT_DIR = ROOT / "checkpoints"
 
-DEFAULT_SESSION = "mergen-stage9"
+DEFAULT_SESSION = "mergen"
 REMOTE_REPO = "/content/mergen-snn"
 # Drive bağlanamazsa MERGEN_REMOTE_BASE ile VM diskine yazılır (kayıtlar yalnız indirilenlerle korunur).
 REMOTE_BASE = os.environ.get("MERGEN_REMOTE_BASE", "/content/drive/MyDrive/mergen")

@@ -1,4 +1,4 @@
-"""Mergen-SNN — Hibrit model (v1 / v2 / dense) SFT (Supervised Fine-Tuning) Scripti.
+"""Ön eğitilmiş Mergen modelini maskeli kayıpla sohbet verisinde ince ayarlar (SFT).
 
 Pretrain checkpoint'i üzerine
 data/sft/sft_train.bin ve data/sft/sft_mask.bin ile maskeli Cross-Entropy SFT uygular.

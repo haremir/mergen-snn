@@ -5,26 +5,22 @@ build-backend = "hatchling.build"
 [project]
 name = "mergen-snn"
 version = "0.1.0"
-description = "Mergen — CPU-friendly, extensible Spiking Neural Network language model focused on Computer Science"
+description = "Mergen — SNN tabanlı, tek alanda uzman, edge cihazlarda (Raspberry Pi 3) çalışan küçük dil modeli"
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
 dependencies = [
     "torch==2.4.1",
-    "torchvision==0.19.1",
-    "torch-directml; sys_platform == 'win32'",
     "snntorch",
     "numpy",
     "pyyaml",
     "tqdm",
     "matplotlib",
     "requests",
+    "psutil",
     "beautifulsoup4",
     "lxml",
-    "pypdf",
     "tokenizers>=0.19.0",
-    "cython",
-    "setuptools",
     "gradio<5.0.0",
     "starlette<1.0",  # gradio 4.x, starlette 1.x ile açılmıyor
     "datasets",
@@ -52,7 +48,6 @@ explicit = true
 
 [tool.uv.sources]
 torch = { index = "pytorch-cpu" }
-torchvision = { index = "pytorch-cpu" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mergen"]

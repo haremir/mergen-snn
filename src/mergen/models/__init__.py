@@ -1,13 +1,4 @@
-from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
-from mergen.models.snn_lm import CharSNNLM
-from mergen.models.snn_lm_bpe import BpeSNNLM
-from mergen.models.snn_mnist import SNNMNIST
-from mergen.models.spike_transformer import SpikeTransformerLM
+from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
+from mergen.models.loader import load_hybrid
 
-__all__ = [
-    "SNNMNIST",
-    "CharSNNLM",
-    "BpeSNNLM",
-    "SpikeTransformerLM",
-    "HybridLIFTransformerLM",
-]
+__all__ = ["HybridLIFTransformerV2", "load_hybrid"]

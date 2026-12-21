@@ -69,7 +69,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", default=DEFAULT_SESSION)
     parser.add_argument("--gpu", default="T4", help="T4, L4, A100 ...")
-    parser.add_argument("--config", default="configs/stage9_hybrid_100m.yaml")
+    parser.add_argument("--config", required=True, help="Eğitim yapılandırması (configs/...)")
     args = parser.parse_args()
 
     if not VAL_FILE.exists():

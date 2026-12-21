@@ -11,8 +11,6 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from mergen.data.chat_format import build_prompt, encode_prompt, end_token_id
-from mergen.data.val_sets import classify
-from mergen.models.hybrid_lif_attn import HybridLIFTransformerLM
 from mergen.models.hybrid_lif_attn_v2 import (
     HybridLIFTransformerV2, HybridSelfAttentionV2, build_rope_cache, leaky_integrate, spike,
 )
@@ -31,7 +29,6 @@ def small_v2(**kwargs):
 @pytest.mark.parametrize("factory", [
     lambda: small_v2(),
     lambda: small_v2(spiking=False),
-    lambda: HybridLIFTransformerLM(VOCAB, 96, 2, 4, 192, 64),
 ])
 def test_initial_loss_is_near_uniform(factory):
     """İlk kayıp ln(vocab) civarında olmalı; v2'de bu 668'e çıkmıştı."""
@@ -151,12 +148,6 @@ def test_chat_format_tokens_exist_in_tokenizer():
     for special in ("<system>", "<user>", "<assistant>"):
         assert tok.token_to_id(special) in ids
     assert ids.count(end_token_id(tok)) == 2
-
-
-def test_domain_classifier():
-    assert classify("Bilgisayar ağlarında yönlendirme işlemi şöyle çalışır.") == "tr"
-    assert classify("import os\ndef f(x):\n    return x\n") == "code"
-    assert classify("the cat and the dog and the bird saw the man near the house and the car") == "en"
 
 
 def test_spike_rates_are_returned_per_site():

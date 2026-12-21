@@ -1,4 +1,4 @@
-"""Mergen-SNN — SNN Dil Modeli Eğitim, Değerlendirme ve Planlayıcı Fonksiyonları (Stage 2 & 3)."""
+"""Dil modeli eğitim döngüsü, doğrulama, öğrenme oranı planı ve spike düzenleyicisi."""
 
 import math
 from collections import deque
@@ -122,10 +122,6 @@ def train_epoch_lm(
     ln2 = math.log(2)
     recent_losses = deque(maxlen=100)
     last_spk_ratio = None
-    last_spk1_ratio = None
-    last_spk2_ratio = None
-    last_dead1_pct = 0.0
-    last_dead2_pct = 0.0
 
     non_blocking = device.type == "cuda"
     use_autocast = amp_dtype is not None and device.type == "cuda"
@@ -139,63 +135,24 @@ def train_epoch_lm(
         y = y.to(device, non_blocking=non_blocking)  # x: (batch, num_steps), y: (batch, num_steps)
 
         underlying = getattr(model, "_orig_mod", getattr(model, "module", model))
-        is_spike_transformer = getattr(underlying, "is_spike_transformer", False)
+        use_penalty = spike_reg_weight > 0 and getattr(underlying, "spiking", False)
 
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_autocast):
             neuron_rates = None
-            if is_spike_transformer:
-                if spike_reg_weight > 0 and getattr(underlying, "is_hybrid_v2", False):
-                    logits, spk_rate_t, neuron_rates = model(x, num_steps, return_spike_rates=True)
-                    out = (logits, spk_rate_t)
-                else:
-                    out = model(x, num_steps)
-                if isinstance(out, tuple):
-                    logits, spk_rate_t = out
-                    last_spk_ratio = spk_rate_t.item() if isinstance(spk_rate_t, torch.Tensor) else float(spk_rate_t)
-                else:
-                    logits = out
-                    last_spk_ratio = getattr(underlying, "last_spk_rate", 0.0)
-                    if isinstance(last_spk_ratio, torch.Tensor):
-                        last_spk_ratio = last_spk_ratio.item()
-                spk1, spk2 = None, None
-                spk1_p, spk2_p = None, None
-            elif hasattr(underlying, "forward") and hasattr(underlying.forward, "__code__") and "return_spikes" in underlying.forward.__code__.co_varnames:
-                logits, spk1, spk2 = model(x, num_steps, return_spikes=True)
-                last_spk1_ratio = (spk1 > 0).float().mean().item()
-                last_spk2_ratio = (spk2 > 0).float().mean().item()
-                spk1_p = spk1.mean(dim=(0, 1))
-                spk2_p = spk2.mean(dim=(0, 1))
-                last_dead1_pct = (spk1_p < 0.05).float().mean().item() * 100.0
-                last_dead2_pct = (spk2_p < 0.05).float().mean().item() * 100.0
+            if use_penalty:
+                logits, spk_rate_t, neuron_rates = model(x, num_steps, return_spike_rates=True)
             else:
-                out = model(x, num_steps)
-                logits = out[0] if isinstance(out, tuple) else out
-                spk1, spk2 = None, None
-                spk1_p, spk2_p = None, None
+                logits, spk_rate_t = model(x, num_steps)
+            last_spk_ratio = spk_rate_t.item() if isinstance(spk_rate_t, torch.Tensor) else float(spk_rate_t)
 
         target = y[:, :logits.size(1)] if y.size(1) > logits.size(1) else y
         ce_loss = F.cross_entropy(
             logits.float().reshape(-1, logits.size(-1)),
             target.reshape(-1),
         )
-
+        loss = ce_loss
         if neuron_rates:
             loss = ce_loss + spike_penalty(neuron_rates, spike_reg_weight, target_spike, spike_min_rate, spike_dead_weight)
-        elif spike_reg_weight > 0 and spk1 is not None and spk2 is not None:
-            # Per-neuron target penalty (reg1 + reg2)
-            reg1 = ((spk1_p.float() - target_spike) ** 2).mean()
-            reg2 = ((spk2_p.float() - target_spike) ** 2).mean()
-            # Asymmetric dead neuron hinge penalty (uyuyan nöronları < 10% uyandırır)
-            dead_penalty1 = F.relu(0.10 - spk1_p.float()).pow(2).mean() * 50.0
-            dead_penalty2 = F.relu(0.10 - spk2_p.float()).pow(2).mean() * 50.0
-            spike_reg = spike_reg_weight * (reg1 + reg2) + dead_penalty1 + dead_penalty2
-            loss = ce_loss + spike_reg
-        elif spike_reg_weight > 0 and spk2 is not None:
-            reg2 = ((spk2_p.float() - target_spike) ** 2).mean()
-            dead_penalty2 = F.relu(0.10 - spk2_p.float()).pow(2).mean() * 50.0
-            loss = ce_loss + spike_reg_weight * reg2 + dead_penalty2
-        else:
-            loss = ce_loss
 
         # Gradient accumulation: grad_accum mikro batch -> tek optimizer adımı
         if use_scaler:
@@ -350,17 +307,7 @@ def train_epoch_lm(
             window_bpb = window_loss / (ln2 * chars_per_token)
             curr_lr = optimizer.param_groups[0]["lr"]
 
-            if last_spk_ratio is not None:
-                spk_str = f" | spk={last_spk_ratio:.1%}"
-            elif last_spk1_ratio is not None and last_spk2_ratio is not None:
-                spk_str = (
-                    f" | spk1={last_spk1_ratio:.1%}(d:{last_dead1_pct:.1f}%) "
-                    f"spk2={last_spk2_ratio:.1%}(d:{last_dead2_pct:.1f}%)"
-                )
-            elif last_spk2_ratio is not None:
-                spk_str = f" | spk2={last_spk2_ratio:.1%}(d:{last_dead2_pct:.1f}%)"
-            else:
-                spk_str = ""
+            spk_str = f" | spk={last_spk_ratio:.1%}" if last_spk_ratio else ""
 
             logger.info(
                 f"Step {current_step_in_epoch}/{total_steps} (Total {global_step}) | "
@@ -368,17 +315,6 @@ def train_epoch_lm(
                 f"{steps_per_sec:.1f}step/s | {toks_per_sec/1000:.1f}k tok/s | seen={tokens_seen/1e6:.1f}M"
             )
             t_last_log = now
-
-            # Spike Governor (Her 500 adımda spike-sağlık kontrolü)
-            if last_spk2_ratio is not None and (current_step_in_epoch % 500 == 0):
-                if last_spk2_ratio < 0.12 or last_dead2_pct > 25.0:
-                    logger.warning(
-                        f"⚠️ Ölü nöron uyarısı: spk2={last_spk2_ratio:.1%} (ölü nöron oranı: %{last_dead2_pct:.1f})"
-                    )
-                elif last_spk2_ratio > 0.45:
-                    logger.warning(
-                        f"⚠️ Doygunluk: spk2 çok yüksek (spk2={last_spk2_ratio:.1%} > %45)"
-                    )
 
             # Plato kontrolü (patience_steps > 0 ise ve bu süre boyunca iyileşme yoksa erken durdur)
             if patience_steps and patience_steps > 0:

@@ -80,7 +80,7 @@ def watch(session: str, config, interval: int, max_restarts: int, stop_when_done
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", default=DEFAULT_SESSION)
-    parser.add_argument("--config", default="configs/stage9_hybrid_100m.yaml")
+    parser.add_argument("--config", required=True, help="Eğitim yapılandırması (configs/...)")
     parser.add_argument("--interval", type=int, default=60, help="İstek aralığı (sn)")
     parser.add_argument("--max-restarts", type=int, default=3)
     parser.add_argument("--no-stop", action="store_true", help="İş bitince oturumu kapatma")

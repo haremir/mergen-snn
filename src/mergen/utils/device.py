@@ -1,39 +1,13 @@
 import torch
 
 
-def get_device(prefer: str = "auto"):
-    """prefer: 'auto' | 'cpu' | 'directml' | 'cuda' | 'tpu'"""
-    if prefer == "tpu":
-        return torch.device("tpu")
-    if prefer == "cuda":
-        if torch.cuda.is_available():
-            return torch.device("cuda")
-        return torch.device("cpu")
-    if prefer == "directml":
-        try:
-            import torch_directml
-        except ImportError:
-            raise RuntimeError("torch-directml kurulu değil.")
-        if torch_directml.device_count() == 0:
-            raise RuntimeError("DirectML cihazı bulunamadı.")
-        return torch_directml.device()
-    if prefer == "cpu":
-        return torch.device("cpu")
+def get_device(prefer: str = "auto") -> torch.device:
+    """prefer: 'auto' | 'cuda' | 'cpu'. auto: CUDA varsa CUDA, yoksa CPU.
 
-    # auto
-    try:
-        t = torch.ones((1,), device=torch.device("tpu"))
-        return torch.device("tpu")
-    except Exception:
-        pass
-    if torch.cuda.is_available():
+    DirectML (RX 580) Aralık 2026 ölçümünde ~2k tok/s ile kullanışsız bulunduğu için kaldırıldı (HAFIZA.md).
+    """
+    if prefer in ("auto", "cuda") and torch.cuda.is_available():
         return torch.device("cuda")
-    try:
-        import torch_directml
-        if torch_directml.device_count() > 0:
-            return torch_directml.device()
-    except ImportError:
-        pass
     return torch.device("cpu")
 
 
@@ -43,8 +17,4 @@ def device_name(device) -> str:
             return f"CUDA ({torch.cuda.get_device_name(device)})"
         except Exception:
             return f"CUDA ({device})"
-    if getattr(device, "type", "") == "tpu":
-        return f"TPU ({device})"
-    if getattr(device, "type", "") == "privateuseone":
-        return f"DirectML/PrivateUse ({device})"
     return str(device)
