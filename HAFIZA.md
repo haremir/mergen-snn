@@ -100,7 +100,14 @@ Hâlâ yerelde duran ağırlıklar: her modelin `best` / `final` / `sft` kaydı.
 - FFN: a = spike(zar(W_1·x)), b = spike(zar(W_2·x)), h = a·b (ikili VE), çıkış W_3·h float.
 - Yani ikili giriş alan büyük çarpımlar yalnız W_3 ve dikkatin V ile ağırlıklı toplamı. W_q, W_k, W_v, W_o, W_1, W_2 ve çıkış katmanı float giriş alıyor.
 
-**Sıradaki mimari (karar aşamasında, bölüm 11):** Spike'ları büyük çarpımların girişine taşımak, VE darboğazı yerine çok seviyeli (tamsayı) spike, ölü nöron sigortası.
+**Aşama 3 (2026-12-22): spike girişli mimari (kod hazır, eğitilmedi).** Kod `MergenLM` (`src/mergen/models/mergen_lm.py`), `spike_mode: inputs`. Her büyük doğrusal katmanın girişi spike:
+- Dikkat: s = spike(LN(x)) → W_q, W_k, W_v (ortak giriş); Q·K skorları ve softmax float; dikkat çıkışı → spike → W_o.
+- FFN: s = spike(LN(x)) → W_1, W_2; g = silu(W_1 s)·(W_2 s) → spike → W_3. VE darboğazı kalktı.
+- Çıkış katmanı: spike(LN(x)) → W_head (17M'de hesabın %37'si buradaydı).
+- **Çok seviyeli spike:** nöron token başına 0..S spike atar (`spike_levels`); `spike_signed` ile −S..S (uyarıcı ve baskılayıcı spike). Değer = spike sayısı × eşik; çıkarımda "aktif satırı sayıyla tart ve topla" ya da S sanal zaman adımında ikili spike olarak çalışır (SpikeYOLO'daki tamsayı eğitim / spike'a açılan çıkarım fikri). S=1 işaretsiz klasik ikili spike'tır.
+- Vekil türev: en yakın basamak sınırına göre atan; S=1'de eski ikili spike'la birebir aynı.
+- Testle güvence: tüm doğrusal katman girişleri eşiğin tamsayı katı ve |değer| ≤ S; KV cache'li üretim tam ileri geçişle aynı (S=32 dahil).
+- Eski düzen `spike_mode: v_ffn` olarak korunur; M09–M12 kayıtları yeni kodda eski kodla bit bit aynı çıktıyı veriyor (doğrulandı).
 
 ---
 
@@ -135,10 +142,13 @@ Durum: **Geçerli**, **Yerini aldı** (yerine geçen kararla), **Kapandı**.
 | K23 | 2026-12-15 | Ön eğitim verisi v4: 5B token, lisansı temiz açık kaynaklar, önce LLM'siz | Bütçe; 10B tek koşuda ~22 USD ve 3 tekrar planıyla fazla. | **Geçerli** |
 | K24 | 2026-12-16 | Büyük modelden önce 17M ile reçete doğrulama (düzenleyicili / düzenleyicisiz / dense) | Ucuz ablasyon. | Tamamlandı (M10–M12) |
 | K25 | 2026-12-21 | Dense yalnız kontrol ve öğretmen; "dense eğit + çıkarımda seyrelt" yolu reddedildi | SNN kimliği (bölüm 2). | **Geçerli** |
-| K26 | 2026-12-21 | Oran hedefi zorlanmaz; yalnız ölü nöron sigortası (önerilen ara yol) | M11 kendiliğinden seyrek ama %6 ölü nöron; M10'da ölü yok ama %20 hedef enerji avantajını azaltıyor. | Önerildi, sıradaki 17M deneyinde |
+| K26 | 2026-12-21 | Oran hedefi zorlanmaz; yalnız ölü nöron sigortası (önerilen ara yol) | M11 kendiliğinden seyrek ama %6 ölü nöron; M10'da ölü yok ama %20 hedef enerji avantajını azaltıyor. | Yeni düzende geçersiz (6.7: işaretli spike aktifliği kendiliğinden %70+); ölü nöron sigortası kalır, oran hedefi yeniden önerildi (bölüm 11) |
 | K27 | 2026-12-21 | Eğitim PyTorch'ta (GPU) kalır; Pi için PyTorch'suz, Rust ile yazılmış çıkarım motoru | PyTorch spike'ları float çarpıyor, seyreklikten yararlanmıyor, ~400 MB çalışma zamanı yükü getiriyor. Seyrek "aktif satırları topla" CPU'da 3–11× hızlı (6.4). Rust tek ikili dosya, ARM'a kolay derlenir; K09 Faz 3'ün gerçekleşmesi. Cython Pi'de Python ister ve AVX2 kodu ARM'da derlenmez. | **Geçerli** |
 | K28 | 2026-12-21 | 10B token'a çıkılmaz; 5B içinden en kaliteli ~2B CS ağırlıklı alt küme seçilir; ~50M son model değerlendirilir | 83 birim ≈ 30 saat L4 ≈ 107M ile ~2B token (6.4'teki hız tahmini). Darboğaz hesap; uzman model için kalite > hacim. | Önerildi |
 | K29 | 2026-12-22 | Depo temizliği: eski kod `arsiv-stage1-9` etiketinde, çalışma alanında yalnız güncel kod; tek hafıza belgesi (bu dosya) | Depo karmaşası ve eski kuralların unutulması. | **Geçerli** |
+| K30 | 2026-12-22 | Spike'lar tüm büyük doğrusal katmanların girişine (çıkış katmanı dahil); çok seviyeli, isteğe bağlı işaretli spike | 6.4: güncel mimaride spike'lar hesabın yalnız %14'ündeydi ve VE darboğazı W_3 girişini aşırı seyreltiyordu. Alternatif "yalnız FFN'e spike" hesabın ~%40'ını dışarıda bırakırdı. | **Geçerli** (eğitimle doğrulanacak) |
+| K31 | 2026-12-22 | Spike seviyesi S sabit değil, config ayarı; hedef cihazın kaldırabildiği ve kalitenin gerektirdiği değer seçilir (kullanıcı önerisi: Pi 3 için ör. 8, ileride daha güçlü kartta 32) | Kullanıcı kararı. Not: S hesabı değil aktivasyon bit genişliğini belirler (S=8 işaretli → 5 bit, S=32 → 7 bit); hesabı belirleyen aktiflik oranıdır (6.7). S çok büyürse model sıradan int8 nicemlenmiş dense ağa yaklaşır; SNN kimliği için S makul tutulur. S değişince yeniden eğitim (veya ince ayar) gerekir. | **Geçerli** |
+| K32 | 2026-12-22 | snntorch bağımlılığı kaldırıldı; model `HybridLIFTransformerV2` → `MergenLM`, dosya `hybrid_lif_attn_v2.py` → `mergen_lm.py`, yükleyici `load_hybrid` → `load_model` | Yalnız eşik tutmak için kullanılıyordu; adlar tarihsel ve yanıltıcıydı. Eski kayıtların snntorch tamponları yükleyicide atlanıyor. | **Geçerli** |
 
 ---
 
@@ -203,6 +213,18 @@ Sohbet varsayılanı: sıcaklık 0,7, top-k 40, top-p 0,9, tekrar cezası 1,2 ya
 Sonuç: özel donanım olmadan CPU'da seyrek spike gerçek hız kazandırıyor ve model büyüdükçe kazanç artıyor. Tezin kanıtı için spike'lar büyük çarpımların girişine taşınmalı ve çıkarım bunu kullanan bir motorla yapılmalı (K27).
 
 Büyük model eğitim hızı tahmini (ölçülmedi): 107M, 4096 bağlamda token başına hesap 17M'nin ~4,8 katı → L4'te ~20k tok/s. 83 birim ≈ 30 saat ≈ ~2B token.
+
+### 6.7 Aktiflik eşiği: seyrek hesap ne zaman kazandırır? (2026-12-22)
+`scripts/bench_cpu.py` mikro ölçümü (Ryzen 5 5600G, 4 iş parçacığı), girişler küçük tamsayı (1–3) spike, "aktif satırları sayıyla tart ve topla" / yoğun float:
+
+| Şekil (f→d) | %1,6 | %5 | %20 | %40 | %70 |
+|---|---|---|---|---|---|
+| 1024→384 | 2,70× | 2,17× | 1,34× | 1,10× | 0,80× |
+| 3072→768 | 7,60× | 5,53× | 2,06× | 1,02× | 0,32× |
+
+- Kazanç aktiflik ~%40'ın altında başlıyor, %20 ve altında belirgin. (PyTorch `index_select` ile; elle yazılmış Rust/NEON çekirdeğinde eşik değişebilir, ölçülecek.)
+- Küçük CPU denemesinde (2 blok, 64 boyut, 60 adım) işaretli S=8, eşik 0,5 ile katman aktiflikleri %26–96 (ortalama ~%70–94) çıktı: LayerNorm çıkışının büyük kısmı |x| > 0,5. **Seyreklik kendiliğinden gelmiyor;** oran hedefi veya daha yüksek eşik gerekiyor. K26'daki "oran hedefi zorlanmaz" önerisi eski (v_ffn) düzende doğal seyreklik görüldüğü için yapılmıştı; yeni düzende geçerli değil.
+- S (seviye sayısı) hesabı değil, aktif girişin hassasiyetini belirler: aktif bir giriş için S=1 de S=32 de tek "tart ve topla" işlemi (tamsayı çarpanı küçük).
 
 ### 6.5 Hızlandırma çekirdekleri
 - **Cython LIF (OpenMP) ve Rust LIF (Rayon)**, B=16, T=32, H=1400 (Kasım 2026): ileri 1,709 / 1,498 ms, geri 1,254 / 1,018 ms; Rust toplamda %18 hızlı, çıktılar `atol=1e-5` içinde birebir.
@@ -283,8 +305,8 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 
 - Spike'lar hesabın yalnız %14'ünde (6.4); VE darboğazı.
 - Zar potansiyelinde sıfırlama yok: makalede "LIF benzeri sızıntılı birikim" olarak tanımlanmalı.
-- `snntorch` bağımlılığı yalnız eşik parametresini tutmak için (`snn.Leaky`); yeni mimaride kaldırılacak.
-- Kod adları tarihsel: `hybrid_lif_attn_v2.py`, `HybridLIFTransformerV2`, `stage9b_*` dosya adları. Yeni mimariyle birlikte yeniden adlandırılacak (aynı anda iki kez kırılmasın diye şimdi dokunulmadı).
+- ~~snntorch yalnız eşik için~~ ve ~~tarihsel model adları~~: K32 ile çözüldü. `stage9b_*` checkpoint dosya adları duruyor (yeniden adlandırmak eski kayıtlara giden yolları kırar).
+- Spike girişli düzende dikkat skorları (Q·K, softmax, A·V) float: 4096 bağlamda token başına katman başına ~2·T·d çarpma, uzun bağlamda doğrusal katmanları geçebilir. Pi'de bağlam uzunluğu buna göre seçilmeli.
 - Pi 3 kartı yok; gerçek Pi hızı ve enerji ölçülemedi. BAP bütçesine kalem olarak yazılabilir.
 - `train_sft.py` testleri eski modele bağlıydı ve kaldırıldı; SFT yolu yeni mimaride testle yeniden korunmalı.
 
@@ -292,7 +314,7 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 
 ## 11. Açık sorular ve sıradaki adımlar
 
-1. **Yeni spike mimarisi (17M, ~3 saat, ~8 birim):** spike'ları W_q/W_k/W_v/W_o ve W_1/W_2 girişlerine taşımak; VE yerine çok seviyeli (0–4 tamsayı) spike, çıkarımda ikili spike'a açılır; ölü nöron sigortası (K26). Ölçüt: dense ile fark ve çarpmasız hesap oranı.
+1. **Yeni spike mimarisinin eğitimi (kod hazır, K30–K31):** önce kısa tarama (ör. S ∈ {1, 8, 32}, işaretli, aktiflik hedefi ~%15 + ölü nöron sigortası), sonra en iyisiyle 1B token'lık tam 17M koşu. Ölçüt: M12 dense (2,704) ve M11 (3,053) ile kayıp farkı, katman aktiflikleri, `bench_cpu.py` ile aktif satır toplamı payı. Kullanıcı onayı bekliyor.
 2. **Rust çıkarım motoru (K27):** int8 ağırlık, KV cache, tokenizer, seyrek "aktif satırları topla" çekirdeği, NEON; doğruluk PyTorch çıktısıyla birebir test edilir; ARM'a çapraz derleme.
 3. **Veri:** 5B içinden ~2B'lık kaliteli CS ağırlıklı alt küme (K28).
 4. **Büyük model:** boyut (~50M mı 107M mi) yeni mimari sonuçlarına ve bütçeye göre.
@@ -340,4 +362,6 @@ Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyl
 
 **2026-12-21** — Üç modelden örnek çıktı ve nöron sağlığı analizi (6.2). Kullanıcı: SNN kimliği korunur, dense yalnız kontrol (K25). 10B veri bütçeye sığmıyor (K28). CPU ölçümü: spike'lar hesabın %14'ünde, seyrek toplama 3–11× hızlı (6.4). Eski Cython/Rust kodu incelendi: güncel modelde kullanılmıyor, Pi'de çalışmaz; Rust çıkarım motoru kararı (K27).
 
-**2026-12-22** — Depo temizliği (K29): `arsiv-stage1-9` etiketi; eski modeller, Cython/Rust çekirdekleri, ~95 script, eski config ve belgeler çalışma alanından kaldırıldı; `train_lm.py`, `generate.py`, `lm_trainer.py` yalnız güncel modele sadeleştirildi (`CharDataset` → `TokenDataset`); DirectML desteği kaldırıldı. Disk: eski veri (~11 GB) ve ara checkpoint'ler (~4,3 GB) silindi, boş alan 31 → 46 GB. Tek hafıza belgesi (bu dosya) ve ajan kuralları ([AGENTS.md](AGENTS.md)) yazıldı.
+**2026-12-22** — Depo temizliği (K29): `arsiv-stage1-9` etiketi; eski modeller, Cython/Rust çekirdekleri, ~95 script, eski config ve belgeler çalışma alanından kaldırıldı; `train_lm.py`, `generate.py`, `lm_trainer.py` yalnız güncel modele sadeleştirildi (`CharDataset` → `TokenDataset`); DirectML desteği kaldırıldı. Disk: eski veri (~11 GB) ve ara checkpoint'ler (~4,3 GB) silindi, boş alan 31 → 46 GB. Tek hafıza belgesi (bu dosya) ve ajan kuralları ([AGENTS.md](AGENTS.md)) yazıldı; main'e birleştirilip etiketle push edildi.
+
+**2026-12-22 (devam)** — Spike girişli mimari yazıldı (K30): `MergenLM`, çok seviyeli ve işaretli spike, seviye config'ten (K31, kullanıcı: cihazın kaldırabildiği en yüksek seviye seçilebilsin). snntorch kaldırıldı, adlar düzeltildi (K32). M09–M12 kayıtları yeni kodda eski kodla bit bit aynı. Ölü nöron sigortası oran hedefinden bağımsız çalışır. `bench_cpu.py` her spike düzenini ölçecek şekilde genelleştirildi. Bulgu (6.7): seyrek hesap aktiflik ~%40'ın altında kazandırıyor; işaretli spike'larla aktiflik kendiliğinden %70+ → oran hedefi gerekli. Testler 58/58.

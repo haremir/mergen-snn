@@ -19,7 +19,7 @@ import torch  # noqa: E402
 from tokenizers import Tokenizer  # noqa: E402
 
 from generate import sample_token  # noqa: E402
-from mergen.models.loader import load_hybrid  # noqa: E402
+from mergen.models.loader import load_model  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -57,7 +57,7 @@ def main() -> None:
     args = parser.parse_args()
 
     tok = Tokenizer.from_file(str(ROOT / "data/processed/tokenizer_bpe_v2.json"))
-    models = {run: load_hybrid(ROOT / f"checkpoints/{run}_final.pt")[0] for run in args.runs}
+    models = {run: load_model(ROOT / f"checkpoints/{run}_final.pt")[0] for run in args.runs}
     for prompt in PROMPTS:
         print("=" * 78)
         print(f"İSTEM: {prompt!r}")

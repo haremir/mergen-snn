@@ -22,7 +22,7 @@ import os, subprocess
 def run(*cmd): subprocess.run(cmd, check=True)
 if os.path.exists({REMOTE_REPO!r}): run("git", "-C", {REMOTE_REPO!r}, "pull", "--ff-only")
 else: run("git", "clone", "https://github.com/haremir/mergen-snn.git", {REMOTE_REPO!r})
-run("pip", "install", "-q", "snntorch", "pyyaml", "tokenizers")
+run("pip", "install", "-q", "pyyaml", "tokenizers")
 print("KURULUM_TAMAM")
 """
 CHUNK = 20 * 1024 * 1024

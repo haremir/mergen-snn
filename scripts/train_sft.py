@@ -19,7 +19,7 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, Dataset
 
-from mergen.models.loader import load_hybrid
+from mergen.models.loader import load_model
 from mergen.utils.device import device_name, get_device
 from mergen.utils.logger import get_logger
 
@@ -76,8 +76,8 @@ def evaluate(model, loader, device, amp_dtype) -> float:
 
 
 def save(path, model, ckpt, **extra):
-    keys = ("step", "vocab_size", "embed_dim", "hidden_size", "beta", "threshold", "block_size", "num_blocks", "num_heads", "spiking", "membrane_beta", "max_seq")
-    payload = {k: ckpt[k] for k in keys if k in ckpt}
+    payload = {k: ckpt[k] for k in ("step", "block_size") if k in ckpt}
+    payload.update(model.arch_config())
     payload.update(model_state_dict={k: v.detach().cpu() for k, v in model.state_dict().items()}, is_bpe=True, **extra)
     path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(payload, path)
@@ -100,7 +100,7 @@ def main():
     device = get_device(prefer=args.device)
     logger.info(f"Cihaz: {device_name(device)} ({device})")
 
-    model, ckpt = load_hybrid(Path(args.checkpoint), device)
+    model, ckpt = load_model(Path(args.checkpoint), device)
     logger.info(f"Pretrain checkpoint yüklendi: {args.checkpoint} (step={ckpt.get('step')}, max_seq={model.max_seq})")
 
     sft_dir = Path(args.sft_dir)

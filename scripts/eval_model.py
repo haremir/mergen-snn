@@ -27,7 +27,7 @@ from tokenizers import Tokenizer
 
 from generate import generate_bpe
 from mergen.data.chat_format import SYSTEM_PROMPT
-from mergen.models.loader import load_hybrid
+from mergen.models.loader import load_model
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -118,7 +118,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     device = torch.device(args.device)
-    model, _ = load_hybrid(Path(args.checkpoint), device)
+    model, _ = load_model(Path(args.checkpoint), device)
     tokenizer = Tokenizer.from_file(str(repo_root / "data/processed/tokenizer_bpe_v2.json"))
 
     items = [json.loads(l) for l in open(args.prompts, encoding="utf-8") if l.strip()]

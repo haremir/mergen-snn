@@ -37,7 +37,7 @@ if os.path.exists({REMOTE_REPO!r}):
     run("git", "-C", {REMOTE_REPO!r}, "pull", "--ff-only")
 else:
     run("git", "clone", {REPO_URL!r}, {REMOTE_REPO!r})
-run("pip", "install", "-q", "snntorch", "pyyaml", "tokenizers")
+run("pip", "install", "-q", "pyyaml", "tokenizers")
 target = {REMOTE_REPO + '/data/processed/bpe_train_v4_1b.bin'!r}
 os.makedirs(os.path.dirname(target), exist_ok=True)
 if not os.path.exists({DRIVE_DATA!r}):

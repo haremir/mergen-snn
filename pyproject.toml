@@ -11,7 +11,6 @@ requires-python = ">=3.11,<3.14"
 license = { text = "MIT" }
 dependencies = [
     "torch==2.4.1",
-    "snntorch",
     "numpy",
     "pyyaml",
     "tqdm",

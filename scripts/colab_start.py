@@ -28,7 +28,7 @@ if os.path.exists({REMOTE_REPO!r}):
     run("git", "-C", {REMOTE_REPO!r}, "pull", "--ff-only")
 else:
     run("git", "clone", {REPO_URL!r}, {REMOTE_REPO!r})
-run("pip", "install", "-q", "snntorch", "pyyaml", "tokenizers", "gdown")
+run("pip", "install", "-q", "pyyaml", "tokenizers", "gdown")
 os.makedirs({REMOTE_REPO + '/data/processed'!r}, exist_ok=True)
 target = {REMOTE_REPO + '/data/processed/bpe_train_v3c.bin'!r}
 if not os.path.exists(target) or os.path.getsize(target) != {TRAIN_DATA_SIZE}:

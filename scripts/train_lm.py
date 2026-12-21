@@ -31,7 +31,7 @@ import yaml
 from tokenizers import Tokenizer
 
 from mergen.data.token_dataset import TokenDataset
-from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
+from mergen.models.mergen_lm import MergenLM
 from mergen.training.lm_trainer import (
     eval_epoch_lm,
     get_cosine_schedule_with_warmup,
@@ -71,8 +71,8 @@ def main():
 
     cfg = load_config(args.config)
 
-    model_name = cfg.get("model", {}).get("name", "hybrid_lif_attn_v2")
-    if model_name != "hybrid_lif_attn_v2":
+    model_name = cfg.get("model", {}).get("name", "mergen_lm")
+    if model_name != "mergen_lm":
         raise SystemExit(f"Desteklenmeyen model: {model_name} (eski modeller arsiv-stage1-9 etiketinde)")
     is_bpe = True  # checkpoint alanı; eski yükleyicilerle uyum için
     prefix = cfg.get("training", {}).get("run_name") or Path(args.config).stem
@@ -111,7 +111,6 @@ def main():
 
     embed_dim = int(cfg.get("model", {}).get("embed_dim", 768))
     hidden_size = int(cfg.get("model", {}).get("hidden_size", embed_dim))
-    beta = float(cfg.get("model", {}).get("beta", 0.9))
     threshold = float(cfg.get("model", {}).get("threshold", 0.5))
     num_steps = int(cfg.get("model", {}).get("num_steps", block_size))
 
@@ -208,18 +207,22 @@ def main():
         logger.info(f"Alan bazında doğrulama: {', '.join(val_loader)}")
 
     # Model oluştur
-    model = HybridLIFTransformerV2(
+    mcfg = cfg.get("model", {})
+    model = MergenLM(
         vocab_size=vocab_size,
         embed_dim=embed_dim,
-        num_blocks=int(cfg.get("model", {}).get("num_blocks", 10)),
-        num_heads=int(cfg.get("model", {}).get("num_heads", 12)),
-        ffn_hidden=int(cfg.get("model", {}).get("ffn_hidden", 3072)),
-        max_seq=int(cfg.get("model", {}).get("max_seq", block_size)),
-        beta=beta,
+        num_blocks=int(mcfg.get("num_blocks", 10)),
+        num_heads=int(mcfg.get("num_heads", 12)),
+        ffn_hidden=int(mcfg.get("ffn_hidden", 3072)),
+        max_seq=int(mcfg.get("max_seq", block_size)),
         threshold=threshold,
         spiking=spiking,
-        membrane_beta=float(cfg.get("model", {}).get("membrane_beta", 0.0)),
+        membrane_beta=float(mcfg.get("membrane_beta", 0.0)),
+        spike_mode=str(mcfg.get("spike_mode", "inputs")),
+        spike_levels=int(mcfg.get("spike_levels", 1)),
+        spike_signed=bool(mcfg.get("spike_signed", False)),
     ).to(device)
+    model_meta = {**model.arch_config(), "is_bpe": is_bpe}
 
     # Parametre dökümü
     print("\n--- Model Katmanları ve Parametre Sayıları ---")
@@ -236,7 +239,7 @@ def main():
     print(f"Toplam Parametre Sayısı: {total_params:,}\n")
 
     logger.info(f"Cihaz: {dev_name} ({device}) | Precision: {precision_cfg}")
-    logger.info(f"Model: {model.__class__.__name__} | vocab={vocab_size}, embed={embed_dim}, hidden={hidden_size}, beta={beta}, threshold={threshold}")
+    logger.info(f"Model: {model.__class__.__name__} | vocab={vocab_size}, embed={embed_dim}, hidden={hidden_size}, threshold={threshold}, spike={model.spike_mode} S={model.spike_levels} {'işaretli' if model.spike_signed else 'işaretsiz'}")
     logger.info(f"Eğitim: batch_size={batch_size}, num_steps={num_steps}, epochs={epochs}, optimizer={optimizer_name}, lr={lr}, wd={weight_decay}, spike_reg={spike_reg_weight}, target_spike={target_spike}")
     logger.info(f"Adım Sınırı (max_steps_per_epoch): {max_steps_per_epoch} | eval_every={eval_every}")
 
@@ -494,18 +497,7 @@ def main():
             "val_loss": val_loss,
             "best_val_loss": best_val_loss,
             "rng_state": torch.get_rng_state(),
-            "vocab_size": vocab_size,
-            "embed_dim": embed_dim,
-            "hidden_size": hidden_size,
-            "beta": beta,
-            "threshold": threshold,
-            "is_bpe": is_bpe,
-            "num_blocks": getattr(model, "num_blocks", None),
-            "num_heads": getattr(model, "num_heads", None),
-            "spiking": getattr(model, "spiking", True),
-            "membrane_beta": getattr(model, "membrane_beta", 0.0),
-            "max_seq": getattr(model, "max_seq", None),
-            "tie_weights": getattr(model, "tie_weights", False),
+            **model_meta,
         }
         torch.save(ckpt_payload, ckpt_path)
         logger.info(f"Checkpoint kaydedildi: {ckpt_path}")
@@ -522,18 +514,7 @@ def main():
             "model_state_dict": cpu_model_state,
             "val_loss": val_loss,
             "best_val_loss": best_val_loss,
-            "vocab_size": vocab_size,
-            "embed_dim": embed_dim,
-            "hidden_size": hidden_size,
-            "beta": beta,
-            "threshold": threshold,
-            "is_bpe": is_bpe,
-            "num_blocks": getattr(model, "num_blocks", None),
-            "num_heads": getattr(model, "num_heads", None),
-            "spiking": getattr(model, "spiking", True),
-            "membrane_beta": getattr(model, "membrane_beta", 0.0),
-            "max_seq": getattr(model, "max_seq", None),
-            "tie_weights": getattr(model, "tie_weights", False),
+            **model_meta,
         }, epoch_weights_path)
         logger.info(f"Hafif ağırlık kaydedildi: {epoch_weights_path}")
 
@@ -562,17 +543,7 @@ def main():
             "optimizer_state_dict": optimizer.state_dict(),
             "train_loss": train_losses[-1] if train_losses else None,
             "val_loss": val_losses[-1] if val_losses else None,
-            "vocab_size": vocab_size,
-            "embed_dim": embed_dim,
-            "hidden_size": hidden_size,
-            "beta": beta,
-            "threshold": threshold,
-            "is_bpe": is_bpe,
-            "num_blocks": getattr(model, "num_blocks", None),
-            "num_heads": getattr(model, "num_heads", None),
-            "spiking": getattr(model, "spiking", True),
-            "membrane_beta": getattr(model, "membrane_beta", 0.0),
-            "max_seq": getattr(model, "max_seq", None),
+            **model_meta,
         },
         final_ckpt_path,
     )

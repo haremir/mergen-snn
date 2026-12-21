@@ -35,20 +35,7 @@ def get_cosine_schedule_with_warmup(
 
 def _build_model_metadata(model: torch.nn.Module, is_bpe: bool) -> dict:
     underlying = getattr(model, "_orig_mod", getattr(model, "module", model))
-    return {
-        "vocab_size": getattr(underlying, "vocab_size", None),
-        "embed_dim": getattr(underlying, "embed_dim", None),
-        "hidden_size": getattr(underlying, "hidden_size", None),
-        "tie_weights": getattr(underlying, "tie_weights", False),
-        "beta": getattr(underlying, "beta", 0.9),
-        "threshold": getattr(underlying, "threshold", 1.0),
-        "is_bpe": is_bpe,
-        "num_blocks": getattr(underlying, "num_blocks", None),
-        "num_heads": getattr(underlying, "num_heads", None),
-        "spiking": getattr(underlying, "spiking", True),
-        "membrane_beta": getattr(underlying, "membrane_beta", 0.0),
-        "max_seq": getattr(underlying, "max_seq", None),
-    }
+    return {**underlying.arch_config(), "is_bpe": is_bpe}
 
 
 def spike_penalty(neuron_rates, weight: float, target: float, min_rate: float = 0.0, dead_weight: float = 0.0) -> torch.Tensor:
@@ -135,7 +122,8 @@ def train_epoch_lm(
         y = y.to(device, non_blocking=non_blocking)  # x: (batch, num_steps), y: (batch, num_steps)
 
         underlying = getattr(model, "_orig_mod", getattr(model, "module", model))
-        use_penalty = spike_reg_weight > 0 and getattr(underlying, "spiking", False)
+        use_penalty = getattr(underlying, "spiking", False) and (
+            spike_reg_weight > 0 or (spike_dead_weight > 0 and spike_min_rate > 0))
 
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_autocast):
             neuron_rates = None
@@ -307,7 +295,8 @@ def train_epoch_lm(
             window_bpb = window_loss / (ln2 * chars_per_token)
             curr_lr = optimizer.param_groups[0]["lr"]
 
-            spk_str = f" | spk={last_spk_ratio:.1%}" if last_spk_ratio else ""
+            spk_count = float(getattr(underlying, "last_spk_count", 0.0))
+            spk_str = f" | spk={last_spk_ratio:.1%} n={spk_count:.3f}" if last_spk_ratio else ""
 
             logger.info(
                 f"Step {current_step_in_epoch}/{total_steps} (Total {global_step}) | "

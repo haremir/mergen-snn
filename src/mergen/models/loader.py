@@ -1,33 +1,39 @@
-"""Mergen modeli (spike veya dense) checkpoint'ini, mimarisini ağırlıklardan çıkararak yükler."""
+"""Mergen modeli (spike veya dense) checkpoint'ini, mimarisini ağırlıklardan ve kayıt bilgisinden çıkararak yükler."""
 
 from pathlib import Path
 from typing import Tuple
 
 import torch
 
-from mergen.models.hybrid_lif_attn_v2 import HybridLIFTransformerV2
+from mergen.models.mergen_lm import MergenLM
+
+# snntorch ile eğitilmiş eski kayıtlarda (M09–M12) nöron başına kalan, artık kullanılmayan tamponlar.
+_LEGACY_SNNTORCH_KEYS = ("graded_spikes_factor", "reset_mechanism_val", ".beta")
 
 
-def load_hybrid(path: Path, device="cpu") -> Tuple[torch.nn.Module, dict]:
+def load_model(path: Path, device="cpu") -> Tuple[MergenLM, dict]:
     """Dönen: (eval modunda model, checkpoint sözlüğü)."""
     ckpt = torch.load(path, map_location="cpu", weights_only=False)
-    state = ckpt["model_state_dict"]
+    spiking = ckpt.get("spiking", True)
+    state = {
+        k: v for k, v in ckpt["model_state_dict"].items()
+        # eski dense kayıtlar da kullanılmayan nöron eşiklerini taşır
+        if not k.endswith(_LEGACY_SNNTORCH_KEYS) and (spiking or ".lif" not in k)
+    }
     vocab, dim = state["embed.weight"].shape
-    blocks = 1 + max(int(k.split(".")[1]) for k in state if k.startswith("blocks."))
-    common = dict(
+    model = MergenLM(
         vocab_size=vocab,
         embed_dim=dim,
-        num_blocks=blocks,
+        num_blocks=1 + max(int(k.split(".")[1]) for k in state if k.startswith("blocks.")),
         num_heads=ckpt.get("num_heads") or 12,
         ffn_hidden=state["blocks.0.ffn.w1.weight"].shape[0],
-        beta=ckpt.get("beta", 0.9),
-        threshold=ckpt.get("threshold", 0.5),
-    )
-    model = HybridLIFTransformerV2(
         max_seq=ckpt.get("max_seq") or ckpt.get("block_size") or 512,
-        spiking=ckpt.get("spiking", True),
+        threshold=ckpt.get("threshold", 0.5),
+        spiking=spiking,
         membrane_beta=ckpt.get("membrane_beta", 0.0),
-        **common,
+        spike_mode=ckpt.get("spike_mode", "v_ffn"),  # bu alan yoksa kayıt eski düzendedir
+        spike_levels=ckpt.get("spike_levels", 1),
+        spike_signed=ckpt.get("spike_signed", False),
     )
     model.load_state_dict(state, strict=True)
     return model.to(device).eval(), ckpt

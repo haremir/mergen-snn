@@ -19,7 +19,7 @@ import torch
 from tokenizers import Tokenizer
 
 from mergen.data.chat_format import encode_prompt
-from mergen.models.loader import load_hybrid
+from mergen.models.loader import load_model
 from mergen.utils.device import device_name, get_device
 from mergen.utils.logger import get_logger
 
@@ -116,7 +116,7 @@ def generate_bpe(
 
     with torch.no_grad():
         for _ in range(max_new_tokens):
-            if cache is None or cache[0][0].size(2) >= model.max_seq:
+            if model.cache_length(cache) >= model.max_seq:
                 # İlk adım veya bağlam doldu: son parçadan cache'i yeniden kur.
                 keep = model.max_seq if cache is None else model.max_seq // 2
                 inp = torch.tensor([current_ids[-keep:]], dtype=torch.long, device=device)
@@ -171,7 +171,7 @@ def main():
     device = get_device(prefer=args.device)
     ckpt_path = Path(args.checkpoint)
     logger.info(f"Checkpoint yükleniyor: {ckpt_path.name} (Cihaz: {device_name(device)})")
-    model, _ = load_hybrid(ckpt_path, device)
+    model, _ = load_model(ckpt_path, device)
     tokenizer = Tokenizer.from_file(args.tokenizer)
     prompts = [args.prompt] if args.prompt else ["Python'da liste", "def train(", "Algoritma nedir?"]
 

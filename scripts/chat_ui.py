@@ -16,7 +16,7 @@ sys.path.insert(0, str(repo_root / "scripts"))
 from tokenizers import Tokenizer
 
 from generate import generate_bpe
-from mergen.models.loader import load_hybrid
+from mergen.models.loader import load_model
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -51,7 +51,7 @@ def main():
     path = args.checkpoint or find_checkpoint()
     print(f"Model yükleniyor: {path}")
     tokenizer = Tokenizer.from_file(str(TOKENIZER_PATH))
-    model, _ = load_hybrid(path)
+    model, _ = load_model(path)
     print(f"Model hazır: {sum(p.numel() for p in model.parameters()):,} parametre")
 
     def respond(message: str, history=None) -> str:
