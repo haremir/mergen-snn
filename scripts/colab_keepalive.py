@@ -36,7 +36,9 @@ def stop_session(session: str) -> None:
     colab("stop", "-s", session)
 
 
-def watch(session: str, config: str, interval: int, max_restarts: int, stop_when_done: bool) -> int:
+def watch(session: str, config, interval: int, max_restarts: int, stop_when_done: bool) -> int:
+    """config: tek yapılandırma yolu ya da yeniden başlatmada çalıştırılacak hazır Colab kodu (callable)."""
+    relaunch = config if callable(config) else (lambda: launch_code(config))
     keep_pc_awake()
     restarts = failures = beats = 0
     log(f"Nöbet başladı: {session} (her {interval} sn). Durdurmak için Ctrl+C.")
@@ -63,13 +65,13 @@ def watch(session: str, config: str, interval: int, max_restarts: int, stop_when
                 if restarts >= max_restarts:
                     log("Eğitim tekrar tekrar duruyor. Son satırlar:")
                     print("\n".join(info["tail"]))
-                    if stop_when_done:
-                        stop_session(session)  # kayıtlar Drive'da kalır
+                    if stop_when_done and sync_checkpoints(session, info["files"]):
+                        stop_session(session)  # son kayıtlar indirildi; indirilemezse oturum açık kalır
                     alarm()
                     return 1
                 restarts += 1
                 log(f"Eğitim çalışmıyor, yeniden başlatılıyor ({restarts}/{max_restarts}).")
-                remote(launch_code(config), session)
+                remote(relaunch(), session)
             elif beats % 10 == 1:
                 log(f"Çalışıyor. {info['step'][-160:]}")
         time.sleep(interval)

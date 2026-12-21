@@ -88,7 +88,7 @@ def log(msg: str):
 
 def _async_download(down_cmd, cname):
     try:
-        res = subprocess.run(down_cmd, capture_output=True, text=True, timeout=300)
+        res = subprocess.run(down_cmd, capture_output=True, text=True, timeout=900)
         if res.returncode == 0:
             log(f"✅ Checkpoint yerel diske indirildi: {cname}")
         else:
