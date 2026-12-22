@@ -196,51 +196,107 @@ else:
 
 
 CHUNK = 20 * 1024 * 1024
+UPLOAD_DIR = "/content"  # parçaların VM'deki geçici yeri
+REMOTE_TRIES = 4
+
+_PARTS_CODE = r"""
+import glob, json, os
+target, prefix = __ARGS__
+print("PARTS::" + json.dumps({
+    "target": os.path.getsize(target) if os.path.exists(target) else -1,
+    "parts": {os.path.basename(p): os.path.getsize(p) for p in glob.glob(prefix + "*")},
+}))
+"""
+
+_JOIN_CODE = r"""
+import os, shutil
+target, prefix, count, size = __ARGS__
+parts = [f"{prefix}{i:04d}" for i in range(count)]
+missing = [os.path.basename(p) for p in parts if not os.path.exists(p)]
+if missing:
+    print("EKSIK::", missing[:5])
+else:
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tmp = target + ".birlesiyor"
+    with open(tmp, "wb") as out:
+        for p in parts:
+            with open(p, "rb") as f:
+                shutil.copyfileobj(f, out, 16 << 20)
+    if os.path.getsize(tmp) == size:
+        os.replace(tmp, target)
+        for p in parts:
+            os.remove(p)
+        print("BIRLESTI::", size)
+    else:
+        print("BOYUT_HATALI::", os.path.getsize(tmp))
+"""
+
+
+def remote_retry(code: str, session: str, marker: str, timeout: int = 120, tries: int = REMOTE_TRIES):
+    """Uzak komutu çıktısında marker görünene kadar dener; dönen: stdout, olmazsa None."""
+    for attempt in range(tries):
+        result = remote(code, session, timeout=timeout)
+        if marker in result.stdout:
+            return result.stdout
+        log(f"Uzak komut yanıt vermedi ({attempt + 1}/{tries}): {(result.stderr or result.stdout).strip()[-150:]}")
+        time.sleep(15)
+    return None
+
+
+def _remote_parts(remote_path: str, prefix: str, session: str) -> dict:
+    code = _PARTS_CODE.replace("__ARGS__", json.dumps([remote_path, prefix]))
+    out = remote_retry(code, session, "PARTS::")
+    if out is None:
+        raise SystemExit("Colab'a ulaşılamıyor: yüklenen parçalar listelenemedi")
+    return json.loads(out.split("PARTS::", 1)[1].splitlines()[0])
 
 
 def upload_file(local: Path, remote_path: str, session: str) -> None:
-    """Dosyayı parça parça yükler (tek seferde yükleme güvenilmez).
+    """Dosyayı parça parça VM'ye yükler, sonra tek komutla birleştirir.
 
-    Zaten aynı boyuttaysa atlar; yarım kaldıysa kaldığı parçadan sürdürür. Her parça kendi
-    konumuna yazılır, bu yüzden bir parçayı tekrar göndermek dosyayı bozmaz.
+    Her parça kendi dosyası olarak yüklenir; parça başına uzak komut çalıştırılmaz (2026-12-22'de
+    parçayı yerine yazan komutlar takılıyordu). Kesilirse yeniden çağrı yalnız eksik veya yanlış
+    boyutlu parçaları gönderir. Hedef zaten doğru boyuttaysa hiçbir şey yapmaz.
     """
-    import re
+    import math
     import tempfile
     size = local.stat().st_size
-    check = remote(f"import os; print('SIZE', os.path.getsize({remote_path!r}) if os.path.exists({remote_path!r}) else 0)", session)
-    match = re.search(r"SIZE (\d+)", check.stdout)
-    have = int(match.group(1)) if match else 0
-    if have == size:
-        return
-    index = have // CHUNK if have < size else 0
-    log(f"Yükleniyor: {local.name} ({size / 1e6:.0f} MB, {index * CHUNK / 1e6:.0f} MB'tan itibaren)")
-    remote(f"import os; os.makedirs(os.path.dirname({remote_path!r}), exist_ok=True)", session)
-    with tempfile.TemporaryDirectory() as tmp, open(local, "rb") as source:
-        source.seek(index * CHUNK)
-        while block := source.read(CHUNK):
-            part = Path(tmp) / f"part{index:03d}"
-            part.write_bytes(block)
-            for attempt in range(4):
-                if colab("upload", "-s", session, str(part), f"/content/{part.name}", timeout=600).returncode == 0:
-                    break
-                log(f"Parça yüklenemedi, tekrar deneniyor: {part.name} ({attempt + 1}/4)")
-                time.sleep(10)
-            else:
-                raise SystemExit(f"Yükleme başarısız: {local.name} {part.name}")
-            if index % 10 == 0:
-                log(f"  {local.name}: {index * CHUNK / 1e6:.0f}/{size / 1e6:.0f} MB")
-            write = remote(
-                f"import os\npath = {remote_path!r}\n"
-                f"with open(path, 'r+b' if os.path.exists(path) else 'wb') as f:\n"
-                f"    f.seek({index * CHUNK}); f.write(open('/content/{part.name}', 'rb').read()); f.truncate()\n"
-                f"os.remove('/content/{part.name}')\nprint('YAZILDI', os.path.getsize(path))", session, timeout=180,
-            )
-            if f"YAZILDI {index * CHUNK + len(block)}" not in write.stdout:
-                raise SystemExit(f"Parça yazılamadı: {part.name}\n{write.stdout[-500:]}{write.stderr[-500:]}")
-            index += 1
-    check = remote(f"import os; print('SIZE', os.path.getsize({remote_path!r}))", session)
-    if f"SIZE {size}" not in check.stdout:
-        raise SystemExit(f"Eksik yüklendi: {local.name}")
+    count = max(1, math.ceil(size / CHUNK))
+    stem = f"_yukleme_{local.name}."
+    prefix = f"{UPLOAD_DIR}/{stem}"
+    expected = {f"{stem}{i:04d}": min(CHUNK, size - i * CHUNK) for i in range(count)}
+
+    for round_no in range(3):
+        info = _remote_parts(remote_path, prefix, session)
+        if info["target"] == size:
+            return
+        todo = [i for i, (name, n) in enumerate(expected.items()) if info["parts"].get(name) != n]
+        if not todo:
+            break
+        log(f"Yükleniyor: {local.name} ({size / 1e6:.0f} MB, {len(todo)}/{count} parça eksik, tur {round_no + 1})")
+        with tempfile.TemporaryDirectory() as tmp, open(local, "rb") as source:
+            for done, i in enumerate(todo, 1):
+                source.seek(i * CHUNK)
+                part = Path(tmp) / f"{stem}{i:04d}"
+                part.write_bytes(source.read(CHUNK))
+                for attempt in range(REMOTE_TRIES):
+                    if colab("upload", "-s", session, str(part), f"{prefix}{i:04d}", timeout=600).returncode == 0:
+                        break
+                    log(f"Parça yüklenemedi, tekrar deneniyor: {part.name} ({attempt + 1}/{REMOTE_TRIES})")
+                    time.sleep(10)
+                else:
+                    raise SystemExit(f"Yükleme başarısız: {local.name} {part.name}")
+                part.unlink()
+                if done % 5 == 0 or done == len(todo):
+                    log(f"  {local.name}: {done}/{len(todo)} parça")
+    else:
+        raise SystemExit(f"Parçalar üç turda tamamlanamadı: {local.name}")
+
+    code = _JOIN_CODE.replace("__ARGS__", json.dumps([remote_path, prefix, count, size]))
+    out = remote_retry(code, session, "BIRLESTI::", timeout=600)
+    if out is None:
+        raise SystemExit(f"Parçalar birleştirilemedi: {local.name}")
+    log(f"Yüklendi: {local.name}")
 
 
 def queue_launch_code(configs: list) -> str:
