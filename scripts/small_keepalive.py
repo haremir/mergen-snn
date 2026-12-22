@@ -28,13 +28,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", default="mergen-small")
     parser.add_argument("--no-drive", action="store_true")
+    parser.add_argument("--configs", nargs="+", default=CONFIGS, help="colab_small.py ile aynı kuyruk")
     parser.add_argument("--interval", type=int, default=60, help="İstek aralığı (sn)")
     parser.add_argument("--max-restarts", type=int, default=3)
     parser.add_argument("--no-stop", action="store_true", help="Kuyruk bitince oturumu kapatma")
     args = parser.parse_args()
     tee_output(ROOT / "logs" / "small_keepalive.log")
     try:
-        sys.exit(watch(args.session, lambda: queue_launch_code(CONFIGS), args.interval,
+        sys.exit(watch(args.session, lambda: queue_launch_code(args.configs), args.interval,
                        args.max_restarts, not args.no_stop))
     except KeyboardInterrupt:
         log("Nöbet durduruldu; oturum açık bırakıldı.")

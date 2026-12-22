@@ -1,0 +1,59 @@
+# Spike seviyesi taraması (Aşama 3, K30–K31, HAFIZA.md bölüm 11): spike girişli MergenLM, 17M,
+# dense kontrol (spike yok); diğer her şey s2_l* ile aynı.
+# 250M token'lık kısa koşu (7630 adım x 8 x 4096); en iyi ayar sonra 1B token'la tam eğitilir.
+data:
+  block_size: 4096
+  batch_size: 8 # adım başına 32K token
+  train_bin: data/processed/bpe_train_v4_250m.bin # v4 karışımının ilk 250M token'ı (bloklar zaten karışık)
+  val_bin: data/processed/v4_val/en.bin # val_files varken yalnız varlığı denetlenir
+  val_files:
+    tr: data/processed/v4_val/tr.bin
+    en: data/processed/v4_val/en.bin
+    code: data/processed/v4_val/code.bin
+    qa: data/processed/v4_val/qa.bin
+  use_streaming: true
+  num_workers: 4
+  pin_memory: true
+
+model:
+  name: mergen_lm
+  vocab_size: 16384
+  embed_dim: 384
+  hidden_size: 384
+  num_blocks: 6
+  num_heads: 6 # head_dim = 64
+  ffn_hidden: 1024
+  max_seq: 4096
+  spiking: false
+  spike_mode: inputs
+  spike_levels: 1
+  spike_signed: true
+  membrane_beta: 0.5
+  threshold: 0.5
+  tie_weights: true
+
+training:
+  run_name: s2_dense
+  epochs: 1
+  max_steps_per_epoch: 7630 # 7630 * 8 * 4096 = 250M token
+  grad_accum_steps: 1
+  learning_rate: 0.001
+  optimizer: adamw
+  weight_decay: 0.1
+  precision: bf16
+  warmup_steps: 500
+  checkpoint_every: 1000
+  compile: true
+  eval_every: 1000
+  val_max_steps: 30
+  resume: auto
+  checkpoint_dir: checkpoints
+  device: cuda
+  log_every: 50
+  clip_grad_norm: 1.0
+  # Aktiflik hedefi (6.7: seyrek hesap ~%40 altında kazandırır; işaretli spike kendiliğinden %70+)
+  spike_reg_weight: 0.0
+  target_spike: 0.15
+  # Ölü nöron sigortası (K26)
+  spike_min_rate: 0.02
+  spike_dead_weight: 0.0
