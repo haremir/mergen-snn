@@ -57,7 +57,7 @@ Bu kurallar her araç ve her oturum için geçerlidir. Değiştirmek yalnız kul
 
 Her model bir kimlik (M01, M02…) alır; makalede bu kimlikler kullanılır. "Dosya öneki", `checkpoints/` altındaki dosya adlarıdır.
 
-**Karşılaştırma uyarısı:** Kayıplar farklı tokenizer, farklı doğrulama seti ve farklı bağlam uzunluklarıyla ölçüldü. Yalnız aynı satır grubundakiler doğrudan karşılaştırılabilir: M10–M12 kendi aralarında (v4 doğrulama, 4096 bağlam).
+**Karşılaştırma uyarısı:** Kayıplar farklı tokenizer, farklı doğrulama seti ve farklı bağlam uzunluklarıyla ölçüldü. Yalnız aynı satır grubundakiler doğrudan karşılaştırılabilir: M10–M12 kendi aralarında (v4 doğrulama, 4096 bağlam, 1B token) ve M13–M16 kendi aralarında (aynı doğrulama, 250M token, farklı öğrenme oranı planı).
 
 | ID | Tarih | Dosya öneki | Mimari | Parametre | Veri / tokenizer | Bağlam | Donanım | Sonuç | Ders |
 |---|---|---|---|---|---|---|---|---|---|
@@ -74,6 +74,10 @@ Her model bir kimlik (M01, M02…) alır; makalede bu kimlikler kullanılır. "D
 | M10 | 2026-12-18 | s1_hybrid_reg | Hibrit v2 küçük + oran düzenleyicisi (hedef %20, ölü nöron alt sınırı %2) | 16,9M | v4'ün ilk 1B token'ı | 4096 | Colab L4 | Val 3,078, spike %20 | Düzenleyici kalite kazandırmadı, ölü nöronu önledi |
 | M11 | 2026-12-19 | s1_hybrid | Hibrit v2 küçük, düzenleyicisiz | 16,9M | v4 1B | 4096 | Colab L4 | Val 3,053, spike ~%6–11, nöronların %6'sı ölü | Kendiliğinden seyrekleşti ama ölü nöron oluştu |
 | M12 | 2026-12-19 | s1_dense | Hibrit v2 küçük, `spiking: false` (kontrol) | 16,9M | v4 1B | 4096 | Colab L4 | Val 2,704 | SNN ile arada ~0,35 fark; SNN'in kalite bedeli |
+| M13 | 2026-12-22 | s2_l8 | `MergenLM` spike girişli (K30), işaretli S=8, aktiflik hedefi %15 | 16,9M | v4 ilk 250M | 4096 | Colab L4 | Val 4,797, aktiflik ~%16 | Dense ile fark 1,78: bu düzen bu haliyle kabul edilemez (6.8) |
+| M14 | 2026-12-22 | s2_l1 | M13, S=1 (−1/0/+1) | 16,9M | v4 250M | 4096 | Colab L4 | Val 5,089 | S=1 → 8 kazancı 0,29 |
+| M15 | 2026-12-23 | s2_l32 | M13, S=32 | 16,9M | v4 250M | 4096 | Colab L4 | Val 4,811 | S=8'den farksız; 8'in üstü kazandırmıyor |
+| M16 | 2026-12-23 | s2_dense | M13 reçetesi, `spiking: false` (kontrol) | 16,9M | v4 250M | 4096 | Colab L4 | Val 3,022 | Karşılaştırma tabanı |
 
 Ek denemeler: `mergen_sft.pt` (M03 üzerine 24 adımlık SFT denemesi), `stage5_21m_sft.pt` (M05 üzerine kısa SFT), `stage8_hybrid_100m_sft.pt` (M08 SFT). Kayda değer sonuç üretmediler.
 
@@ -146,9 +150,9 @@ Durum: **Geçerli**, **Yerini aldı** (yerine geçen kararla), **Kapandı**.
 | K27 | 2026-12-21 | Eğitim PyTorch'ta (GPU) kalır; Pi için PyTorch'suz, Rust ile yazılmış çıkarım motoru | PyTorch spike'ları float çarpıyor, seyreklikten yararlanmıyor, ~400 MB çalışma zamanı yükü getiriyor. Seyrek "aktif satırları topla" CPU'da 3–11× hızlı (6.4). Rust tek ikili dosya, ARM'a kolay derlenir; K09 Faz 3'ün gerçekleşmesi. Cython Pi'de Python ister ve AVX2 kodu ARM'da derlenmez. | **Geçerli** |
 | K28 | 2026-12-21 | 10B token'a çıkılmaz; 5B içinden en kaliteli ~2B CS ağırlıklı alt küme seçilir; ~50M son model değerlendirilir | 83 birim ≈ 30 saat L4 ≈ 107M ile ~2B token (6.4'teki hız tahmini). Darboğaz hesap; uzman model için kalite > hacim. | Önerildi |
 | K29 | 2026-12-22 | Depo temizliği: eski kod `arsiv-stage1-9` etiketinde, çalışma alanında yalnız güncel kod; tek hafıza belgesi (bu dosya) | Depo karmaşası ve eski kuralların unutulması. | **Geçerli** |
-| K30 | 2026-12-22 | Spike'lar tüm büyük doğrusal katmanların girişine (çıkış katmanı dahil); çok seviyeli, isteğe bağlı işaretli spike | 6.4: güncel mimaride spike'lar hesabın yalnız %14'ündeydi ve VE darboğazı W_3 girişini aşırı seyreltiyordu. Alternatif "yalnız FFN'e spike" hesabın ~%40'ını dışarıda bırakırdı. | **Geçerli** (eğitimle doğrulanacak) |
+| K30 | 2026-12-22 | Spike'lar tüm büyük doğrusal katmanların girişine (çıkış katmanı dahil); çok seviyeli, isteğe bağlı işaretli spike | 6.4: güncel mimaride spike'lar hesabın yalnız %14'ündeydi ve VE darboğazı W_3 girişini aşırı seyreltiyordu. Alternatif "yalnız FFN'e spike" hesabın ~%40'ını dışarıda bırakırdı. | **Geçerli, sorgulanıyor:** 250M taramada dense ile fark 1,78 (6.8); kaynağı ayrıştırılmadan 1B koşusuna geçilmez |
 | K31 | 2026-12-22 | Spike seviyesi S sabit değil, config ayarı; hedef cihazın kaldırabildiği ve kalitenin gerektirdiği değer seçilir (kullanıcı önerisi: Pi 3 için ör. 8, ileride daha güçlü kartta 32) | Kullanıcı kararı. Not: S hesabı değil aktivasyon bit genişliğini belirler (S=8 işaretli → 5 bit, S=32 → 7 bit); hesabı belirleyen aktiflik oranıdır (6.7). S çok büyürse model sıradan int8 nicemlenmiş dense ağa yaklaşır; SNN kimliği için S makul tutulur. S değişince yeniden eğitim (veya ince ayar) gerekir. | **Geçerli** |
-| K33 | 2026-12-22 | Spike seviyesi taraması: S ∈ {1, 8, 32}, hepsi işaretli, aktiflik hedefi %15 (ağırlık 10) + ölü nöron sigortası (%2 alt sınır), aynı reçeteyle dense kontrol (s2_dense); her koşu 250M token (7630 adım), ısınma 500 adım. Kullanıcı onayı: 2026-12-22 | Ucuz eleme: tam 1B koşu ~8 birim, dört kısa koşu toplamı ~10 birim (tahmin). Kısa koşuda dense kontrol şart: M11/M12'nin 250M'deki değerleri farklı öğrenme oranı planından geldiği için karşılaştırılamaz. Aktiflik hedefi K26'nın yerini alır (6.7). S=8, kullanıcının Pi 3 için örnek değeri; S=32 ileride güçlü kart için. | **Geçerli**, koşuyor |
+| K33 | 2026-12-22 | Spike seviyesi taraması: S ∈ {1, 8, 32}, hepsi işaretli, aktiflik hedefi %15 (ağırlık 10) + ölü nöron sigortası (%2 alt sınır), aynı reçeteyle dense kontrol (s2_dense); her koşu 250M token (7630 adım), ısınma 500 adım. Kullanıcı onayı: 2026-12-22 | Ucuz eleme: tam 1B koşu ~8 birim, dört kısa koşu toplamı ~10 birim (tahmin). Kısa koşuda dense kontrol şart: M11/M12'nin 250M'deki değerleri farklı öğrenme oranı planından geldiği için karşılaştırılamaz. Aktiflik hedefi K26'nın yerini alır (6.7). S=8, kullanıcının Pi 3 için örnek değeri; S=32 ileride güçlü kart için. | **Tamamlandı** (2026-12-23, sonuç 6.8) |
 | K36 | 2026-12-22 | Drive'sız yükleme parça dosyaları + tek birleştirme komutuyla yapılır; Drive moduna (1B dosya Drive'da, kullanıcı onayı gerekir) geçilmez (kullanıcı kararı) | Parça başına uzak komut Colab'da takılıyordu; kullanıcı onayı gerektirmeyen yol tercih edildi. | **Geçerli** |
 | K35 | 2026-12-22 | L4 kapasitesi yokken A100'e geçilmez, L4 beklenir (kullanıcı kararı) | Bütçe: 17M modelde A100'ün hızı fiyat farkını karşılamaz. | **Geçerli** |
 | K34 | 2026-12-22 | Kısa tarama için 1B dosyanın ilk 250M token'ı ayrı dosya (`bpe_train_v4_250m.bin`); Colab'a Drive'sız (`--no-drive`) parça parça yüklenir; GPU L4 | Yükleme süresi GPU ücretine yansıyor: 500 MB ~11 dk, 2 GB ~45 dk. v4 blokları karışık olduğu için ilk 250M temsil edici. 17M modelde L4 birim başına A100'den verimli (M10–M12 deneyimi). | **Geçerli** |
@@ -230,6 +234,26 @@ Büyük model eğitim hızı tahmini (ölçülmedi): 107M, 4096 bağlamda token 
 - Küçük CPU denemesinde (2 blok, 64 boyut, 60 adım) işaretli S=8, eşik 0,5 ile katman aktiflikleri %26–96 (ortalama ~%70–94) çıktı: LayerNorm çıkışının büyük kısmı |x| > 0,5. **Seyreklik kendiliğinden gelmiyor;** oran hedefi veya daha yüksek eşik gerekiyor. K26'daki "oran hedefi zorlanmaz" önerisi eski (v_ffn) düzende doğal seyreklik görüldüğü için yapılmıştı; yeni düzende geçerli değil.
 - S (seviye sayısı) hesabı değil, aktif girişin hassasiyetini belirler: aktif bir giriş için S=1 de S=32 de tek "tart ve topla" işlemi (tamsayı çarpanı küçük).
 
+### 6.8 Spike seviyesi taraması (M13–M16, 2026-12-22/23, L4)
+Ortak: 384 boyut, 6 blok, 6 başlık, FFN 1024, bağlı ağırlık, 4096 bağlam, adım başına 32K token, 7630 adım = 250M token (`bpe_train_v4_250m.bin`), ısınma 500, lr 1e-3, AdamW, bf16, compile. Spike modellerde eşik 0,5, β 0,5, işaretli, aktiflik hedefi %15 (ağırlık 10), ölü nöron alt sınırı %2 (ağırlık 10). Dört koşu tek oturumda 22:03–01:08 (~3 sa 5 dk), bakiye 82,95 → son okunan 74,54 (01:03; kapanışta ~74,3, tahmin) ≈ 8,6 birim.
+
+| Model | Final val | Val 1000. adım | Val 3000. adım | Val 5000. adım | tr | en | code | qa | Eğitim hızı |
+|---|---|---|---|---|---|---|---|---|---|
+| M14 S=1 | 5,089 | 6,599 | 5,518 | 5,215 | — | — | — | — | 90k tok/s |
+| M13 S=8 | 4,797 | 6,052 | 5,268 | 4,956 | 5,28 | 5,12 | 4,09 | 4,69 | 90k tok/s |
+| M15 S=32 | 4,811 | 6,206 | — | 4,977 | — | — | — | — | 90k tok/s |
+| M16 dense | **3,022** | 4,306 | — | — | 3,56* | 3,58* | 1,88* | 3,12* | 135k tok/s |
+
+*7000. adım ölçümü. Alan kayıpları yalnız eşitleme anında okunanlar.
+
+- **Ana bulgu: dense ile fark ~1,78 ve ilk 1000 adımdan beri var (6,05 vs 4,31).** Eski v_ffn düzeninde (M10–M12, 1B) fark ~0,35'ti. Tüm doğrusal girişleri spike'a çevirmek, bu ayarlarla, kaliteyi çok düşürdü.
+- S=1 → 8: 0,29 iyileşme. S=8 → 32: iyileşme yok (4,797 vs 4,811; 8×1024 token'lık örnekte 5,02 vs 4,98). Aktif nöron başına ortalama ~2 spike; S=32 modelinde bile birçok yerde en yüksek sayı 8–25.
+- Aktiflik her blokta hedefin üstüne yapışık (%15–17; ilk blok dikkat girişi ~%23, çıkış katmanı girişi %44–57). Hedef bağlayıcı: model daha fazla ateşlemek istiyor → kalite kaybının olası ana nedeni.
+- Ölü nöron: son bloğun FFN girişinde %15 (S=8) ve %35 (S=32); diğer yerlerde ~%0–4.
+- Örnek çıktılar: üç spike model de anlamsız/tekrarlı (S=32 `fibonacci` isteminde bozuk semboller, liste/tuple sorusunda boş satırlar); dense biçimi tutturuyor (Go benzeri fonksiyon gövdesi, teknik cevap). Kayıt: `logs/sample_s2.txt`.
+- CPU (`bench_cpu.py`, 4 iş parçacığı, PyTorch fp32; kayıt `logs/bench_cpu_s2.txt`): üretim spike modellerde ~90 tok/s, dense 160 tok/s; istem işleme 5.100–5.200 vs 8.200 tok/s. PyTorch seyrekliği kullanmadığı için spike nöron ek yükü yavaşlatıyor. Token başına 16,9M MAC'in tamamı spike girişli; MAC ağırlıklı aktiflik %28–32, yani aktif satır toplamı 4,7–5,4M (dense'in ~%28–32'si). Pay büyük ölçüde çıkış katmanından: 6,3M MAC (%37) ve aktiflik %45–57.
+- Bu ayarlarla S seçimi için ölçüt: kalite 8'de doyuyor; 32 yalnız bit genişliğini artırıyor.
+
 ### 6.5 Hızlandırma çekirdekleri
 - **Cython LIF (OpenMP) ve Rust LIF (Rayon)**, B=16, T=32, H=1400 (Kasım 2026): ileri 1,709 / 1,498 ms, geri 1,254 / 1,018 ms; Rust toplamda %18 hızlı, çıktılar `atol=1e-5` içinde birebir.
 - **Cython AVX2 GEMM**: Ekim 2026'da eğitimde PyTorch `nn.Linear`'ın (MKL/BLAS) 4,59× gerisinde kaldığı için modelde kapatıldı. Aralık 2026 ölçümü: tek token'da PyTorch'tan ~%35 hızlı (25 µs'ye karşı 37 µs), toplu işlemde ~%45 yavaş.
@@ -273,6 +297,7 @@ v1–v3c dosyaları 2026-12-22'de diskten silindi (onayla); üretim kodu arşiv 
 | Kasım | TPU v5e denemeleri, Colab T4, Kaggle T4×2 | M05–M07; çok hesaplı orkestratörler (bırakıldı, K12) |
 | Kasım sonu–Aralık | Colab A100 | M08, M09 (~44 birim), SFT (~15 birim, bir kısmı Drive onayı beklerken boşa) |
 | 18–19 Aralık | Colab L4 (A100 kapasitesi yoktu) | M10–M12, ~23 birim, ölçülen ~2,7–2,8 birim/saat |
+| 22–23 Aralık | Colab L4 | Başarısız yükleme 0,88 birim; M13–M16 ~8,6 birim (2,73 birim/saat); son okunan bakiye 74,54 |
 
 - Colab otomasyonu `colabapi` + `google-colab-cli` ile (kurulum ve kullanım [docs/CALISTIRMA.md](docs/CALISTIRMA.md)).
 - Google AI Pro planında Colab yok. Öğrenci kampanyası 100 birimi 90 gün geçerli. Türkiye fiyatı: 100 birim = 165,60 TL (2026-12). 2026-12-16'da 100 birim alındı; 2026-12-19 itibarıyla bakiye **83,83 birim**.
@@ -311,6 +336,7 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 - Zar potansiyelinde sıfırlama yok: makalede "LIF benzeri sızıntılı birikim" olarak tanımlanmalı.
 - ~~snntorch yalnız eşik için~~ ve ~~tarihsel model adları~~: K32 ile çözüldü. `stage9b_*` checkpoint dosya adları duruyor (yeniden adlandırmak eski kayıtlara giden yolları kırar).
 - Spike girişli düzende dikkat skorları (Q·K, softmax, A·V) float: 4096 bağlamda token başına katman başına ~2·T·d çarpma, uzun bağlamda doğrusal katmanları geçebilir. Pi'de bağlam uzunluğu buna göre seçilmeli.
+- Spike girişli düzende (K30) dense ile fark 1,78 (6.8); aktiflik hedefi her katmanda bağlayıcı, çıkış katmanı girişi spike'lı ve hesabın %37'si.
 - Pi 3 kartı yok; gerçek Pi hızı ve enerji ölçülemedi. BAP bütçesine kalem olarak yazılabilir.
 - `train_sft.py` testleri eski modele bağlıydı ve kaldırıldı; SFT yolu yeni mimaride testle yeniden korunmalı.
 
@@ -318,7 +344,7 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 
 ## 11. Açık sorular ve sıradaki adımlar
 
-1. **Yeni spike mimarisinin eğitimi (K30–K34):** kısa tarama Colab L4'te koşuyor (`configs/spike_levels/`, sıra: s2_l8, s2_l1, s2_l32, s2_dense). Ardından en iyi ayarla 1B token'lık tam 17M koşu. Ölçüt: s2_dense ile kayıp farkı (eski düzende 1B'de ~0,35), katman aktiflikleri, ölü nöron oranı, `bench_cpu.py` ile aktif satır toplamı payı ve CPU hızı.
+1. **Spike girişli mimarinin kalite farkı (6.8):** tarama bitti, dense ile fark 1,78. 1B koşusundan önce farkın kaynağı kısa koşularla ayrıştırılmalı. Adaylar: (a) aktiflik hedefini kaldırmak/gevşetmek (seyrekliğin bedeli), (b) çıkış katmanı ve/veya Q/K girişini dense bırakmak (spike'ın nerede pahalı olduğu), (c) öğrenilen eşik veya kanal başına ölçek. Kullanıcıya soruldu; birim harcanmadan önce onay alınacak.
 2. **Rust çıkarım motoru (K27):** int8 ağırlık, KV cache, tokenizer, seyrek "aktif satırları topla" çekirdeği, NEON; doğruluk PyTorch çıktısıyla birebir test edilir; ARM'a çapraz derleme.
 3. **Veri:** 5B içinden ~2B'lık kaliteli CS ağırlıklı alt küme (K28).
 4. **Büyük model:** boyut (~50M mı 107M mi) yeni mimari sonuçlarına ve bütçeye göre.
@@ -371,3 +397,5 @@ Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyl
 **2026-12-22 (devam)** — Spike girişli mimari yazıldı (K30): `MergenLM`, çok seviyeli ve işaretli spike, seviye config'ten (K31, kullanıcı: cihazın kaldırabildiği en yüksek seviye seçilebilsin). snntorch kaldırıldı, adlar düzeltildi (K32). M09–M12 kayıtları yeni kodda eski kodla bit bit aynı. Ölü nöron sigortası oran hedefinden bağımsız çalışır. `bench_cpu.py` her spike düzenini ölçecek şekilde genelleştirildi. Bulgu (6.7): seyrek hesap aktiflik ~%40'ın altında kazandırıyor; işaretli spike'larla aktiflik kendiliğinden %70+ → oran hedefi gerekli. Testler 58/58.
 
 **2026-12-22 (akşam)** — Kullanıcı taramayı onayladı (K33): S=1/8/32 işaretli + dense kontrol, 250M token'lık kısa koşular, aktiflik hedefi %15. 250M'lik veri dosyası hazırlandı (K34). Gerçek boyutta (17M, 4096 bağlam, S=32) 2 adımlık CPU denemesi geçti. `colab_small.py` eğitim verisini config'ten okuyacak, `small_keepalive.py` `--configs` alacak şekilde genişletildi. Colab L4 kapasitesi yok: 20:02–20:40 arası beş denemenin hepsi HTTP 503 (birim harcanmadı). Kullanıcı kararı: A100'e (saatlik ~3 kat, tahmin) geçmek yerine L4 beklenir. 10 dakikada bir, 12 saate kadar deneniyor; açılınca kuyruk, nöbetçi (`small_keepalive.py`, kuyruk bitince oturumu kapatır) ve eşitleme (`small_sync.py`) kendiliğinden başlar. L4 21:07'de açıldı, ancak Drive'sız parçalı yükleme üç denemede de 2.–3. parçada takıldı: parça yükleniyor, ardından parçayı dosyaya yazan uzak komut (`colabapi exec`) 210 sn'de yanıt vermiyor; bir denemede boyut sorgusu da yanıtsız kaldığı için yükleme baştan başladı. 18 Aralık'ta aynı kod 2 GB'ı yüklemişti; CLI sürümü değişmedi (colabapi 0.2.3). Döngü üçüncü hatada oturumu kapattı (21:33). Harcanan: 0,88 birim, bakiye 82,95. Kullanıcı kararı: Drive moduna geçmeden Drive'sız tekrar denenir. `upload_file` yeniden yazıldı: her parça VM'ye ayrı dosya olarak yüklenir, parça başına uzak komut yok; sonda tek komutla birleştirilir; takılan uzak komut 4 kez denenir; yeniden çağrı yalnız eksik/yanlış boyutlu parçaları gönderir (test eklendi). 21:38'de L4 beklemesi yeniden başladı (yine 503). L4 21:51'de açıldı; yeni yöntemle 500 MB ~9 dakikada takılmadan yüklendi (24 parça), kuyruk 22:03'te başladı. s2_l8 ilk ölçümler: torch.compile sorunsuz, L4'te 91k tok/s (M11: 95k), GPU belleği 14,3/23 GB; aktiflik 50. adımda %62, 100. adımda %25, 400. adımda %17 (hedef %15); nöron başına ortalama spike sayısı 1,78 → 0,58. Koşu başına ~46 dk, dört koşu ~3 saat (~8 birim, tahmin).
+
+**2026-12-23** — Tarama 01:08'de bitti, nöbetçi kayıtları indirip oturumu kapattı (toplam ~3 sa 5 dk, ~8,6 birim; son okunan bakiye 74,54). Eşitleme ve nöbetçi gece birer kez oturuma ulaşamadı, sonraki denemede bağlandı; eğitim etkilenmedi. Sonuç (6.8, M13–M16): val S=1 5,089, S=8 4,797, S=32 4,811, dense 3,022. S 8'de doyuyor; ama spike girişli düzen dense'in 1,78 gerisinde (eski v_ffn düzeninde ~0,35). Aktiflik her katmanda %15 hedefine yapışık, son bloğun FFN girişinde %15–35 ölü nöron, örnek çıktılar anlamsız. PyTorch CPU'da spike modeller üretimde 90 tok/s, dense 160 tok/s; aktif satır toplamı dense MAC'in %28–32'si, çıkış katmanı hesabın %37'si. K33 tamamlandı; K30 sorgulanıyor. 1B koşusu yerine önce farkın kaynağını ayrıştıran kısa koşular önerildi (kullanıcı kararı bekleniyor).
