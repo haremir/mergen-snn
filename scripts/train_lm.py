@@ -221,6 +221,7 @@ def main():
         spike_mode=str(mcfg.get("spike_mode", "inputs")),
         spike_levels=int(mcfg.get("spike_levels", 1)),
         spike_signed=bool(mcfg.get("spike_signed", False)),
+        dense_sites=tuple(mcfg.get("dense_sites", ()) or ()),
     ).to(device)
     model_meta = {**model.arch_config(), "is_bpe": is_bpe}
 
@@ -239,7 +240,7 @@ def main():
     print(f"Toplam Parametre Sayısı: {total_params:,}\n")
 
     logger.info(f"Cihaz: {dev_name} ({device}) | Precision: {precision_cfg}")
-    logger.info(f"Model: {model.__class__.__name__} | vocab={vocab_size}, embed={embed_dim}, hidden={hidden_size}, threshold={threshold}, spike={model.spike_mode} S={model.spike_levels} {'işaretli' if model.spike_signed else 'işaretsiz'}")
+    logger.info(f"Model: {model.__class__.__name__} | vocab={vocab_size}, embed={embed_dim}, hidden={hidden_size}, threshold={threshold}, spike={model.spike_mode} S={model.spike_levels} {'işaretli' if model.spike_signed else 'işaretsiz'} dense_yerler={list(model.dense_sites)}")
     logger.info(f"Eğitim: batch_size={batch_size}, num_steps={num_steps}, epochs={epochs}, optimizer={optimizer_name}, lr={lr}, wd={weight_decay}, spike_reg={spike_reg_weight}, target_spike={target_spike}")
     logger.info(f"Adım Sınırı (max_steps_per_epoch): {max_steps_per_epoch} | eval_every={eval_every}")
 

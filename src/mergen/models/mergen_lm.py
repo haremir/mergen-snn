@@ -10,6 +10,10 @@ Spike düzenleri (`spike_mode`):
 - "v_ffn" (M09–M11): yalnız attention V ve FFN ara katmanı ikili spike, FFN'de iki spike'ın
   VE'si. Eski kayıtları yüklemek ve karşılaştırmak için korunur.
 
+`dense_sites` (yalnız "inputs"): spike'a çevrilmeyip float kalan giriş yerleri; ablasyon
+için. Yerler: "qk" (W_q/W_k girişi), "v" (W_v girişi), "attn_out" (W_o girişi), "ffn_in"
+(W_1/W_2 girişi), "ffn_mid" (W_3 girişi), "head" (çıkış katmanı girişi). Boş = hepsi spike.
+
 Spike seviyesi (`spike_levels` = S): nöron token başına 0..S spike atar (`spike_signed` ise
 −S..S). S=1 ve işaretsiz, klasik ikili spike'tır. Değer tamsayı olduğu için çıkarımda
 "satırı k kez topla" ya da S sanal zaman adımına açılmış ikili spike olarak çalışır.
@@ -26,6 +30,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 SPIKE_MODES = ("inputs", "v_ffn")
+SPIKE_SITES = ("qk", "v", "attn_out", "ffn_in", "ffn_mid", "head")
 
 
 def build_rope_cache(max_seq: int, head_dim: int, base: float = 10000.0, device: Optional[torch.device] = None) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -158,7 +163,7 @@ class SpikeNeuron(nn.Module):
 class Attention(nn.Module):
     """RoPE'li çok başlı dikkat; spike düzenine göre girişleri veya V spike'tır."""
 
-    def __init__(self, dim: int, num_heads: int, spike_args: Optional[dict], spike_mode: str):
+    def __init__(self, dim: int, num_heads: int, spike_args: Optional[dict], spike_mode: str, dense_sites=()):
         super().__init__()
         assert dim % num_heads == 0, f"dim ({dim}) num_heads ({num_heads}) ile bölünmeli"
         self.num_heads, self.head_dim = num_heads, dim // num_heads
@@ -167,9 +172,14 @@ class Attention(nn.Module):
         self.wv = nn.Linear(dim, dim, bias=False)
         self.wo = nn.Linear(dim, dim, bias=False)
         self.spike_mode = spike_mode if spike_args is not None else None
+        self.spike_qk = self.spike_v = False
+        self.in_spike = self.out_spike = None
         if self.spike_mode == "inputs":
-            self.in_spike = SpikeNeuron(**spike_args)
-            self.out_spike = SpikeNeuron(**spike_args)
+            self.spike_qk, self.spike_v = "qk" not in dense_sites, "v" not in dense_sites
+            if self.spike_qk or self.spike_v:
+                self.in_spike = SpikeNeuron(**spike_args)
+            if "attn_out" not in dense_sites:
+                self.out_spike = SpikeNeuron(**spike_args)
         elif self.spike_mode == "v_ffn":
             self.lif_v = SpikeNeuron(threshold=spike_args["threshold"], membrane_beta=spike_args["membrane_beta"], scale_output=False)
 
@@ -183,10 +193,11 @@ class Attention(nn.Module):
                 present["mem"][name] = last
             return s
 
-        inp = fire(self.in_spike, "attn_in", x) if self.spike_mode == "inputs" else x
-        q = self.wq(inp).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
-        k = self.wk(inp).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
-        v = self.wv(inp)
+        s = fire(self.in_spike, "attn_in", x) if (self.spike_qk or self.spike_v) else x
+        qk_in, v_in = (s if self.spike_qk else x), (s if self.spike_v else x)
+        q = self.wq(qk_in).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
+        k = self.wk(qk_in).view(B, T, self.num_heads, self.head_dim).transpose(1, 2)
+        v = self.wv(v_in)
         if self.spike_mode == "v_ffn":
             v = fire(self.lif_v, "v", v)
         v = v.view(B, T, self.num_heads, self.head_dim).transpose(1, 2).to(q.dtype)
@@ -201,7 +212,7 @@ class Attention(nn.Module):
 
         out = F.scaled_dot_product_attention(q, k, v, is_causal=past is None)
         out = out.transpose(1, 2).contiguous().view(B, T, D)
-        if self.spike_mode == "inputs":
+        if self.out_spike is not None:
             out = fire(self.out_spike, "attn_out", out)
         return self.wo(out)
 
@@ -210,15 +221,18 @@ class FeedForward(nn.Module):
     """SwiGLU FFN. inputs: spike(x) → W_1, W_2 → silu·çarpım → spike → W_3.
     v_ffn: a = spike(W_1 x), b = spike(W_2 x), W_3(a·b). Dense: W_3(silu(W_1 x)·W_2 x)."""
 
-    def __init__(self, dim: int, hidden: int, spike_args: Optional[dict], spike_mode: str):
+    def __init__(self, dim: int, hidden: int, spike_args: Optional[dict], spike_mode: str, dense_sites=()):
         super().__init__()
         self.w1 = nn.Linear(dim, hidden, bias=False)
         self.w2 = nn.Linear(dim, hidden, bias=False)
         self.w3 = nn.Linear(hidden, dim, bias=False)
         self.spike_mode = spike_mode if spike_args is not None else None
+        self.in_spike = self.mid_spike = None
         if self.spike_mode == "inputs":
-            self.in_spike = SpikeNeuron(**spike_args)
-            self.mid_spike = SpikeNeuron(**spike_args)
+            if "ffn_in" not in dense_sites:
+                self.in_spike = SpikeNeuron(**spike_args)
+            if "ffn_mid" not in dense_sites:
+                self.mid_spike = SpikeNeuron(**spike_args)
         elif self.spike_mode == "v_ffn":
             legacy = dict(threshold=spike_args["threshold"], membrane_beta=spike_args["membrane_beta"], scale_output=False)
             self.lif1 = SpikeNeuron(**legacy)
@@ -232,9 +246,9 @@ class FeedForward(nn.Module):
             return s
 
         if self.spike_mode == "inputs":
-            s = fire(self.in_spike, "ffn_in", x)
+            s = fire(self.in_spike, "ffn_in", x) if self.in_spike is not None else x
             h = F.silu(self.w1(s)) * self.w2(s)
-            return self.w3(fire(self.mid_spike, "ffn_mid", h))
+            return self.w3(fire(self.mid_spike, "ffn_mid", h) if self.mid_spike is not None else h)
         if self.spike_mode == "v_ffn":
             return self.w3(fire(self.lif1, "a", self.w1(x)) * fire(self.lif2, "b", self.w2(x)))
         return self.w3(F.silu(self.w1(x)) * self.w2(x))
@@ -243,12 +257,12 @@ class FeedForward(nn.Module):
 class Block(nn.Module):
     """Pre-LayerNorm ve artık (residual) bağlantılı Transformer bloğu."""
 
-    def __init__(self, dim: int, num_heads: int, ffn_hidden: int, spike_args: Optional[dict], spike_mode: str):
+    def __init__(self, dim: int, num_heads: int, ffn_hidden: int, spike_args: Optional[dict], spike_mode: str, dense_sites=()):
         super().__init__()
         self.norm1 = nn.LayerNorm(dim)
-        self.attn = Attention(dim, num_heads, spike_args, spike_mode)
+        self.attn = Attention(dim, num_heads, spike_args, spike_mode, dense_sites)
         self.norm2 = nn.LayerNorm(dim)
-        self.ffn = FeedForward(dim, ffn_hidden, spike_args, spike_mode)
+        self.ffn = FeedForward(dim, ffn_hidden, spike_args, spike_mode, dense_sites)
 
     def forward(self, x, cos, sin, past: Optional[dict] = None, use_cache: bool = False):
         present = {"mem": {}} if use_cache else None
@@ -274,16 +288,24 @@ class MergenLM(nn.Module):
         spike_mode: str = "inputs",
         spike_levels: int = 1,
         spike_signed: bool = False,
+        dense_sites=(),
     ):
         super().__init__()
         if spike_mode not in SPIKE_MODES:
             raise ValueError(f"spike_mode {SPIKE_MODES} içinden olmalı: {spike_mode}")
+        unknown = set(dense_sites or ()) - set(SPIKE_SITES)
+        if unknown:
+            raise ValueError(f"dense_sites {SPIKE_SITES} içinden olmalı: {sorted(unknown)}")
+        dense_sites = tuple(s for s in SPIKE_SITES if s in set(dense_sites or ()))
+        if dense_sites and spike_mode != "inputs":
+            raise ValueError("dense_sites yalnız inputs düzeninde kullanılır")
         if spike_mode == "v_ffn" and (spike_levels != 1 or spike_signed):
             raise ValueError("v_ffn düzeni yalnız ikili spike destekler")
         self.vocab_size, self.embed_dim, self.hidden_size = vocab_size, embed_dim, embed_dim
         self.num_blocks, self.num_heads, self.ffn_hidden, self.max_seq = num_blocks, num_heads, ffn_hidden, max_seq
         self.threshold, self.spiking, self.membrane_beta = threshold, spiking, membrane_beta
         self.spike_mode, self.spike_levels, self.spike_signed = spike_mode, spike_levels, spike_signed
+        self.dense_sites = dense_sites
         self.tie_weights = True
 
         spike_args = dict(levels=spike_levels, signed=spike_signed, threshold=threshold, membrane_beta=membrane_beta) if spiking else None
@@ -291,9 +313,9 @@ class MergenLM(nn.Module):
         cos, sin = build_rope_cache(max_seq, embed_dim // num_heads)
         self.register_buffer("rope_cos", cos, persistent=False)
         self.register_buffer("rope_sin", sin, persistent=False)
-        self.blocks = nn.ModuleList([Block(embed_dim, num_heads, ffn_hidden, spike_args, spike_mode) for _ in range(num_blocks)])
+        self.blocks = nn.ModuleList([Block(embed_dim, num_heads, ffn_hidden, spike_args, spike_mode, dense_sites) for _ in range(num_blocks)])
         self.norm = nn.LayerNorm(embed_dim)
-        self.head_spike = SpikeNeuron(**spike_args) if spiking and spike_mode == "inputs" else None
+        self.head_spike = SpikeNeuron(**spike_args) if spiking and spike_mode == "inputs" and "head" not in dense_sites else None
         self.lm_head = nn.Linear(embed_dim, vocab_size, bias=False)
         self.lm_head.weight = self.embed.weight
         # Bağlı ağırlık çıkış katmanı da olduğu için küçük başlatılmalı (std=1 ile ilk kayıp ~668).
@@ -311,6 +333,7 @@ class MergenLM(nn.Module):
             max_seq=self.max_seq, threshold=self.threshold, spiking=self.spiking,
             membrane_beta=self.membrane_beta, spike_mode=self.spike_mode,
             spike_levels=self.spike_levels, spike_signed=self.spike_signed, tie_weights=self.tie_weights,
+            dense_sites=list(self.dense_sites),
         )
 
     def _head(self, x: torch.Tensor, state: Optional[torch.Tensor] = None):

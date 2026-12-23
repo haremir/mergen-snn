@@ -1,0 +1,57 @@
+# Spike girişli düzenin dense ile kalite farkının kaynağı (HAFIZA 6.8, 6.9): CPU'da küçültülmüş
+# ablasyon. 4 blok, 192 boyut, 512 bağlam, 1200 adım x 16 x 512 = 9,8M token. Çıkış katmanı girişi float: çıkıştaki spike'ın bedeli.
+# Çalıştırma: python scripts/train_lm.py --config configs/spike_ablation/a2_densehead.yaml
+data:
+  block_size: 512
+  batch_size: 16
+  train_bin: data/processed/bpe_train_v4_250m.bin
+  val_bin: data/processed/v4_val/en.bin
+  val_files:
+    tr: data/processed/v4_val/tr.bin
+    en: data/processed/v4_val/en.bin
+    code: data/processed/v4_val/code.bin
+    qa: data/processed/v4_val/qa.bin
+  use_streaming: true
+  num_workers: 0
+  pin_memory: false
+model:
+  name: mergen_lm
+  vocab_size: 16384
+  embed_dim: 192
+  hidden_size: 192
+  num_blocks: 4
+  num_heads: 4
+  ffn_hidden: 512
+  max_seq: 512
+  spiking: true
+  spike_mode: inputs
+  spike_levels: 8
+  spike_signed: true
+  membrane_beta: 0.5
+  threshold: 0.5
+  tie_weights: true
+  dense_sites:
+  - head
+training:
+  run_name: a2_densehead
+  epochs: 1
+  max_steps_per_epoch: 1200
+  grad_accum_steps: 1
+  learning_rate: 0.001
+  optimizer: adamw
+  weight_decay: 0.1
+  precision: fp32
+  warmup_steps: 100
+  checkpoint_every: 300
+  compile: false
+  eval_every: 300
+  val_max_steps: 20
+  resume: auto
+  checkpoint_dir: checkpoints
+  device: cpu
+  log_every: 50
+  clip_grad_norm: 1.0
+  spike_reg_weight: 10.0
+  target_spike: 0.15
+  spike_min_rate: 0.02
+  spike_dead_weight: 10.0

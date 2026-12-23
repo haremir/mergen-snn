@@ -28,6 +28,7 @@ SPIKING_VARIANTS = [
     dict(spike_mode="inputs", spike_levels=4, spike_signed=True, membrane_beta=0.5),
     dict(spike_mode="inputs", spike_levels=32, spike_signed=True, membrane_beta=0.5),
     dict(spike_mode="v_ffn", membrane_beta=0.5),
+    dict(spike_mode="inputs", spike_levels=8, spike_signed=True, membrane_beta=0.5, dense_sites=("qk", "head")),
 ]
 
 
@@ -110,6 +111,41 @@ def test_every_linear_input_is_spikes_in_inputs_mode(levels, signed):
     assert len(seen) == 2 * 7 + 1 and all(seen)  # blok başına 7 doğrusal katman + çıkış
 
 
+@pytest.mark.parametrize("dense_sites, dense_linears", [
+    (("head",), {"lm_head"}),
+    (("qk",), {"wq", "wk"}),
+    (("v", "attn_out"), {"wv", "wo"}),
+    (("ffn_in", "ffn_mid"), {"w1", "w2", "w3"}),
+])
+def test_dense_sites_keep_chosen_linear_inputs_float(dense_sites, dense_linears):
+    """Ablasyon: seçilen yerlerin girişi float kalır, geri kalan hepsi spike."""
+    torch.manual_seed(6)
+    model = small_v2(spike_levels=8, spike_signed=True, membrane_beta=0.5, dense_sites=dense_sites).eval()
+    spiky = {}
+
+    def check(name):
+        def hook(module, inp):
+            counts = inp[0] / 0.5
+            spiky[name] = bool(torch.equal(counts, counts.round()))
+        return hook
+
+    hooks = [m.register_forward_pre_hook(check(n)) for n, m in model.named_modules() if isinstance(m, torch.nn.Linear)]
+    with torch.no_grad():
+        model(torch.randint(0, VOCAB, (2, 24)))
+    for h in hooks:
+        h.remove()
+    assert len(spiky) == 2 * 7 + 1
+    for name, is_spike in spiky.items():
+        assert is_spike == (name.split(".")[-1] not in dense_linears), name
+
+
+def test_dense_sites_are_validated():
+    with pytest.raises(ValueError):
+        small_v2(dense_sites=("lm_head",))
+    with pytest.raises(ValueError):
+        small_v2(spike_mode="v_ffn", dense_sites=("head",))
+
+
 def test_parallel_membrane_matches_step_by_step():
     torch.manual_seed(3)
     x = torch.randn(2, 70, 5)
@@ -174,7 +210,7 @@ def test_loader_rebuilds_dense_checkpoint(tmp_path):
 
 def test_loader_restores_spike_settings_from_arch_config(tmp_path):
     torch.manual_seed(7)
-    model = small_v2(spike_levels=8, spike_signed=True, membrane_beta=0.5).eval()
+    model = small_v2(spike_levels=8, spike_signed=True, membrane_beta=0.5, dense_sites=("head",)).eval()
     path = tmp_path / "m.pt"
     torch.save({"model_state_dict": model.state_dict(), **model.arch_config()}, path)
     loaded, _ = load_model(path)

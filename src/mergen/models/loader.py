@@ -34,6 +34,7 @@ def load_model(path: Path, device="cpu") -> Tuple[MergenLM, dict]:
         spike_mode=ckpt.get("spike_mode", "v_ffn"),  # bu alan yoksa kayıt eski düzendedir
         spike_levels=ckpt.get("spike_levels", 1),
         spike_signed=ckpt.get("spike_signed", False),
+        dense_sites=ckpt.get("dense_sites", ()),
     )
     model.load_state_dict(state, strict=True)
     return model.to(device).eval(), ckpt

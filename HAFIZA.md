@@ -157,6 +157,8 @@ Durum: **Geçerli**, **Yerini aldı** (yerine geçen kararla), **Kapandı**.
 | K35 | 2026-12-22 | L4 kapasitesi yokken A100'e geçilmez, L4 beklenir (kullanıcı kararı) | Bütçe: 17M modelde A100'ün hızı fiyat farkını karşılamaz. | **Geçerli** |
 | K34 | 2026-12-22 | Kısa tarama için 1B dosyanın ilk 250M token'ı ayrı dosya (`bpe_train_v4_250m.bin`); Colab'a Drive'sız (`--no-drive`) parça parça yüklenir; GPU L4 | Yükleme süresi GPU ücretine yansıyor: 500 MB ~11 dk, 2 GB ~45 dk. v4 blokları karışık olduğu için ilk 250M temsil edici. 17M modelde L4 birim başına A100'den verimli (M10–M12 deneyimi). | **Geçerli** |
 | K32 | 2026-12-22 | snntorch bağımlılığı kaldırıldı; model `HybridLIFTransformerV2` → `MergenLM`, dosya `hybrid_lif_attn_v2.py` → `mergen_lm.py`, yükleyici `load_hybrid` → `load_model` | Yalnız eşik tutmak için kullanılıyordu; adlar tarihsel ve yanıltıcıydı. Eski kayıtların snntorch tamponları yükleyicide atlanıyor. | **Geçerli** |
+| K37 | 2026-12-23 | Kalite farkının kaynağı Colab'sız, yerel CPU'da küçültülmüş ablasyonla aranır (kullanıcı: "colabı kullanmayacaksak deneme koşularını yap"). `dense_sites` ayarı eklendi: seçilen giriş yerleri (qk, v, attn_out, ffn_in, ffn_mid, head) float kalır. Koşular `configs/spike_ablation/`: 4 blok, 192 boyut, 512 bağlam, 9,8M token | Birim harcamadan neden ayrıştırılır; 17M'de fark 1000. adımda belirgindi (6.8), küçük ölçekte de görünmesi beklenir, a0 çifti bunu doğrular. Ölçülen CPU hızı (tek koşu, 12 iş parçacığı): spike 3,6k, dense 5,4k tok/s. | **Geçerli**, koşuyor |
+| K38 | 2026-12-23 | Yön önerisi (kullanıcı): bilgi modelin ağırlıklarında değil dış bellekte (RAG/vektör DB) durur; SNN model konuşma ve okuduğunu anlama becerisine odaklanır, getirilen bilgiyi tekrarlamak yerine üzerine konuşur. Alan değişimi DB değişimiyle (CS → tıp → hukuk). Klasik LLM kopyası değil, SNN'e özgü olmalı | Küçük model + geniş dış bellek literatürde destekli (RETRO: 7,5B + 2T token'lık DB, 25 kat büyük modellerle kıyaslanabilir; RAFT: çeldirici belgelerle eğitim modeli "papağanlık" yerine akıl yürütmeye iter). Model yine de dil ve okuma-anlama için yeterli kapasite ister; bu yüzden K30 kalite farkı hâlâ çözülmeli. CAG (tüm bilgiyi KV cache'e önceden yükleme) Pi 3'ün belleği ve bağlamı için uygun değil (tahmin, ölçülmedi). | **Önerildi**, araştırılıyor; ayrıntı 11. bölüm |
 
 ---
 
@@ -348,7 +350,8 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 2. **Rust çıkarım motoru (K27):** int8 ağırlık, KV cache, tokenizer, seyrek "aktif satırları topla" çekirdeği, NEON; doğruluk PyTorch çıktısıyla birebir test edilir; ARM'a çapraz derleme.
 3. **Veri:** 5B içinden ~2B'lık kaliteli CS ağırlıklı alt küme (K28).
 4. **Büyük model:** boyut (~50M mı 107M mi) yeni mimari sonuçlarına ve bütçeye göre.
-5. Sonra: SFT verisi (Türkçe dahil), RAG (persona hafızası), araç çağırma, Pi 3 ölçümü, robot.
+5. **Bilgi dışarıda, beceri modelde (K38):** RAG'i sonraki ek değil ana tasarım yapmak. Açık sorular: (a) eğitim verisi (getirilen pasaj + çeldiriciler + pasaja dayanan cevap, RAFT biçimi; lisansı serbest kaynaklardan); (b) SNN'e özgü getirme: spike desenlerini anahtar olarak kullanan seyrek/ikili bellek (Hamming uzaklığı, ilişkisel bellek), modelin kendi gizli durumundan sorgu; (c) Pi 3'te bellek: vektör DB diskte, sorgu başına birkaç pasaj bağlama; (d) ölçüt: pasajlı/pasajsız soru-cevap farkı, alan değişiminde (CS → başka alan) başarı.
+6. Sonra: SFT verisi (Türkçe dahil), persona hafızası, araç çağırma, Pi 3 ölçümü, robot.
 
 Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyle ilgisi yok).
 
