@@ -257,6 +257,25 @@ Ortak: 384 boyut, 6 blok, 6 başlık, FFN 1024, bağlı ağırlık, 4096 bağlam
 - CPU (`bench_cpu.py`, 4 iş parçacığı, PyTorch fp32; kayıt `logs/bench_cpu_s2.txt`): üretim spike modellerde ~90 tok/s, dense 160 tok/s; istem işleme 5.100–5.200 vs 8.200 tok/s. PyTorch seyrekliği kullanmadığı için spike nöron ek yükü yavaşlatıyor. Token başına 16,9M MAC'in tamamı spike girişli; MAC ağırlıklı aktiflik %28–32, yani aktif satır toplamı 4,7–5,4M (dense'in ~%28–32'si). Pay büyük ölçüde çıkış katmanından: 6,3M MAC (%37) ve aktiflik %45–57.
 - Bu ayarlarla S seçimi için ölçüt: kalite 8'de doyuyor; 32 yalnız bit genişliğini artırıyor.
 
+### 6.9 Kalite farkının kaynağı: CPU ablasyonu (2026-12-23/24, K37)
+`configs/spike_ablation/`: 4 blok, 192 boyut, 4 başlık, FFN 512, 512 bağlam, adım başına 8K token, 1200 adım = 9,8M token, ısınma 100, lr 1e-3; spike koşularında S=8 işaretli, eşik 0,5, aksi belirtilmedikçe β 0,5 ve aktiflik hedefi %15. Yerel CPU (Ryzen 5 5600G), Colab birimi harcanmadı. Kayıtlar `logs/abl_*.log`.
+
+| Koşu | Değişiklik | Val | Farkı kapatma (taban 1,452) | Aktiflik |
+|---|---|---|---|---|
+| a0_dense | dense kontrol | **5,260** | — | — |
+| a0_spike | taban (s2_l8 reçetesi) | 6,712 | 0 | %16 |
+| a1_notarget | aktiflik hedefi kapalı | 6,387 | 0,325 (%22) | %66 |
+| a2_densehead | çıkış katmanı girişi float | 6,404 | 0,308 (%21) | %19 |
+| a3_denseqk | Q/K girişi float | 6,491 | 0,221 (%15) | %18 |
+| a4_densehead_qk | çıkış + Q/K float | 6,238 | 0,474 (%33) | %20 |
+| a5_beta0 | zar kapalı (β=0) | 6,092 | **0,620 (%43)** | %18 |
+
+- Fark küçük ölçekte de var (1,45; 17M'de 1,78): ablasyon düzeni sorunu yeniden üretiyor.
+- **En büyük tek etken zar potansiyeli:** sıfırlamasız u_t = 0,5·u_{t−1} + x_t her doğrusal katmanın girişine önceki token'ların etkinliğini karıştırıyor. β=0 farkın %43'ünü kapatıyor, aktiflik hedefi korunurken.
+- Seyreklik (aktiflik hedefi) farkın yalnız ~%22'si; seyrek hesap kazancı bu bedele değer.
+- Çıkış ve Q/K girişini float bırakmak birlikte %33. Çıkış katmanı hesabın %37'si (6.8) olduğundan float bırakmanın hesap bedeli var.
+- Birleşik koşular (a6: β=0 + çıkış/QK float, hedef %15; a7: aynısı hedefsiz) sürüyor.
+
 ### 6.5 Hızlandırma çekirdekleri
 - **Cython LIF (OpenMP) ve Rust LIF (Rayon)**, B=16, T=32, H=1400 (Kasım 2026): ileri 1,709 / 1,498 ms, geri 1,254 / 1,018 ms; Rust toplamda %18 hızlı, çıktılar `atol=1e-5` içinde birebir.
 - **Cython AVX2 GEMM**: Ekim 2026'da eğitimde PyTorch `nn.Linear`'ın (MKL/BLAS) 4,59× gerisinde kaldığı için modelde kapatıldı. Aralık 2026 ölçümü: tek token'da PyTorch'tan ~%35 hızlı (25 µs'ye karşı 37 µs), toplu işlemde ~%45 yavaş.
