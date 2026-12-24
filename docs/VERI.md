@@ -41,16 +41,18 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 | Kaynak | Ne verir | Lisans (kart) | Boyut | Durum |
 |---|---|---|---|---|
 | v4 kaynakları (FineWeb-Edu, kod, FineWeb2-HQ TR, Vikipedi, Stack Exchange, arXiv) | Genel dil, kod, Türkçe | Yukarıdaki tablo | Yerelde `data/processed/v4/` | Elde; yeniden karıştırılır |
-| rajpurkar/squad_v2 | Pasajlı soru-cevap, cevapsız sorular dahil ("bilmiyorum" becerisi) | CC BY-SA 4.0 | 18 MB, 142k | Aday |
-| hotpotqa/hotpot_qa | Çok adımlı soru-cevap, **çeldirici paragraflı** (RAFT biçimine doğrudan uyar) | CC BY-SA 4.0 | 747 MB, 203k | Aday |
-| ucinlp/drop | Pasaj üzerinde sayma/karşılaştırma akıl yürütmesi | CC BY-SA 4.0 | 12 MB, 87k | Aday |
-| google/boolq | Pasaja dayalı evet/hayır | CC BY-SA 3.0 | 5 MB, 13k | Aday |
-| deepmind/narrativeqa | Uzun metin (öykü/senaryo) okuma-anlama | Apache-2.0 | 260 MB, 29k | Aday |
+| rajpurkar/squad_v2 | Pasajlı soru-cevap, cevapsız sorular dahil ("bilmiyorum" becerisi) | CC BY-SA 4.0 | 18 MB, 142k | **İndirildi** (130k eğitim + 12k doğrulama) |
+| hotpotqa/hotpot_qa | Çok adımlı soru-cevap, **çeldirici paragraflı** (RAFT biçimine doğrudan uyar) | CC BY-SA 4.0 | `distractor` yapılandırması 360 MB | **İndirildi** (90k eğitim + 7k doğrulama; `fullwiki` aynı sorular, alınmadı) |
+| ucinlp/drop | Pasaj üzerinde sayma/karşılaştırma akıl yürütmesi | CC BY-SA 4.0 | 12 MB, 87k | **İndirildi** (77k + 10k) |
+| google/boolq | Pasaja dayalı evet/hayır | CC BY-SA 3.0 | 5 MB, 13k | **İndirildi** (9k + 3k) |
+| deepmind/narrativeqa | Uzun metin (öykü/senaryo) okuma-anlama | Apache-2.0 | 3,2 GB (öykü tam metinleri dahil) | Aday, indirilmedi |
 | HuggingFaceTB/cosmopedia | Sentetik ders kitabı/öykü; kart: Mixtral-8x7B-Instruct-v0.1 (Apache-2.0) ile üretilmiş | Apache-2.0 | 92 GB, 31M (alt küme akışla) | Aday |
 | ytu-ce-cosmos/Cosmos-Turkish-Corpus-v1.0 | ~15B token Türkçe web; kart: URL tekilleştirmesi var, içerik tekilleştirmesi gerekebilir | CC BY 4.0 (kart teyit edildi) | 22,8 GB, 9,1M (alt küme akışla) | Aday |
-| google/xquad (`tr`) | Türkçe pasajlı soru-cevap | CC BY-SA 4.0 | 3 MB | **Yalnız değerlendirme** (`data/eval/`) |
+| google/xquad (`tr`) | Türkçe pasajlı soru-cevap | CC BY-SA 4.0 | 0,2 MB, 1.190 | **İndirildi, yalnız değerlendirme** (eğitime girmez) |
 | allenai/qasper | CS makaleleri üzerine soru-cevap | CC BY 4.0 | Yükleme betiği, boyut okunamadı | CS alan parçası için aday |
 | Üretim (izinli modeller, `scripts/gen_data.py`) | Türkçe pasajlı soru-cevap (Türkçe Vikipedi pasajı + çeldirici), araç çağırma (çalıştırılarak doğrulanan), sohbet | Model beyaz listesi | — | Yeni görevler gerekir; bütçe kullanıcıda |
+
+İndirilenler `data/raw/rc/<set>/` altında (git'e girmez), HF sürümü: squad_v2 3ffb306f, hotpot_qa 1908d6af, drop 95cda593, boolq 35b264d0, xquad 51adfef1.
 
 ### Alınmayanlar (2026-12-24 taraması)
 - mandarjoshi/trivia_qa: lisans "unknown". stanfordnlp/coqa: "other", parçaları ticari olmayan lisanslı.
