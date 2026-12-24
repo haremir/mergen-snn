@@ -29,6 +29,8 @@ SPIKING_VARIANTS = [
     dict(spike_mode="inputs", spike_levels=32, spike_signed=True, membrane_beta=0.5),
     dict(spike_mode="v_ffn", membrane_beta=0.5),
     dict(spike_mode="inputs", spike_levels=8, spike_signed=True, membrane_beta=0.5, dense_sites=("qk", "head")),
+    dict(spike_mode="inputs", spike_levels=8, spike_signed=True, membrane_beta=0.5, membrane_reset=True),
+    dict(spike_mode="inputs", spike_levels=8, spike_signed=True, membrane_beta=0.5, membrane_learnable=True),
 ]
 
 
@@ -45,7 +47,8 @@ def test_initial_loss_is_near_uniform(kwargs):
 
 @pytest.mark.parametrize("kwargs", SPIKING_VARIANTS)
 def test_dense_control_has_same_parameter_count(kwargs):
-    count = lambda m: sum(p.numel() for p in m.parameters())
+    """Öğrenilebilir β'nın nöron başına tek skaleri hariç parametreler aynı olmalı."""
+    count = lambda m: sum(p.numel() for n, p in m.named_parameters() if not n.endswith("beta_logit"))
     assert count(small_v2(**kwargs)) == count(small_v2(spiking=False))
 
 
@@ -208,9 +211,58 @@ def test_loader_rebuilds_dense_checkpoint(tmp_path):
     assert loaded.spiking is False and loaded.max_seq == 64
 
 
+def test_reset_membrane_subtracts_fired_spikes():
+    """Yumuşak sıfırlama: ateşlenen spike × eşik zardan düşülür, sonra β ile sızar."""
+    neuron = SpikeNeuron(levels=2, signed=False, threshold=1.0, membrane_beta=0.5, membrane_reset=True,
+                         scale_output=False)
+    x = torch.tensor([[[2.5], [0.0], [0.0], [1.0]]])
+    s, last = neuron(x)
+    # u: 2,5 → 2 spike, kalan 0,5; 0,25 → 0; 0,125 → 0; 1,0625 → 1 spike, kalan 0,0625
+    assert s.flatten().tolist() == [2.0, 0.0, 0.0, 1.0]
+    assert torch.allclose(last.flatten(), torch.tensor([0.0625]))
+    no_reset, _ = SpikeNeuron(levels=2, threshold=1.0, membrane_beta=0.5, scale_output=False)(x)
+    assert no_reset.flatten().tolist() == [2.0, 1.0, 0.0, 1.0]
+
+
+@pytest.mark.parametrize("learnable", [False, True])
+def test_reset_membrane_matches_naive_loop_with_gradients(learnable):
+    """Paralel sıfırlama yolu, sıfırlaması gradyandan ayrılmış adım adım döngüyle aynı çıktı ve gradyanı verir."""
+    torch.manual_seed(5)
+    neuron = SpikeNeuron(levels=4, signed=True, threshold=0.5, membrane_beta=0.6, membrane_reset=True,
+                         membrane_learnable=learnable)
+    x1 = (torch.randn(2, 40, 6) * 2).requires_grad_()
+    x2 = x1.detach().clone().requires_grad_()
+    s1, last1 = neuron(x1)
+    beta, carry, outs = neuron.beta, torch.zeros(2, 1, 6), []
+    for t in range(x2.size(1)):
+        u_t = beta * carry + x2[:, t:t + 1]
+        s_t = neuron._fire(u_t)
+        carry = u_t - s_t.detach() * neuron.threshold
+        outs.append(s_t * neuron.threshold)
+    s2 = torch.cat(outs, dim=1)
+    assert torch.allclose(s1, s2) and torch.allclose(last1, carry, atol=1e-5)
+    w = torch.randn_like(s1)
+    g1 = torch.autograd.grad((s1 * w).sum(), x1)[0]
+    g2 = torch.autograd.grad((s2 * w).sum(), x2)[0]
+    assert torch.allclose(g1, g2, atol=1e-4)
+
+
+def test_learnable_beta_gets_gradient_and_validates():
+    neuron = SpikeNeuron(levels=4, signed=True, membrane_beta=0.5, membrane_learnable=True)
+    assert abs(float(neuron.beta) - 0.5) < 1e-6
+    out, _ = neuron(torch.randn(2, 16, 8) * 2)
+    out.sum().backward()
+    assert neuron.beta_logit.grad is not None and neuron.beta_logit.grad.abs() > 0
+    with pytest.raises(ValueError):
+        SpikeNeuron(membrane_beta=0.0, membrane_learnable=True)
+    with pytest.raises(ValueError):
+        small_v2(spike_mode="v_ffn", membrane_beta=0.5, membrane_reset=True)
+
+
 def test_loader_restores_spike_settings_from_arch_config(tmp_path):
     torch.manual_seed(7)
-    model = small_v2(spike_levels=8, spike_signed=True, membrane_beta=0.5, dense_sites=("head",)).eval()
+    model = small_v2(spike_levels=8, spike_signed=True, membrane_beta=0.5, dense_sites=("head",),
+                     membrane_reset=True, membrane_learnable=True).eval()
     path = tmp_path / "m.pt"
     torch.save({"model_state_dict": model.state_dict(), **model.arch_config()}, path)
     loaded, _ = load_model(path)

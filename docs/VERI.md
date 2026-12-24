@@ -30,12 +30,50 @@ Kullanım:
 - Belgelerin %0,5'i (kaynak başına en çok 2M token) doğrulamaya ayrılır → alan bazlı ölçüm (`data/processed/v4_val/{tr,en,code,qa}.bin`).
 - `--mix`: 65.536 token'lık bloklar sabit tohumla karıştırılır → `data/processed/bpe_train_v4.bin`, `bpe_val_v4.bin`, `v4/manifest.json` (kaynak başına token ve lisans). İlk 1B token `bpe_train_v4_1b.bin` olarak 17M deneylerinde kullanıldı.
 
-Aday ama alınmamış: Cosmos-Turkish-Corpus v1.0 (CC BY 4.0, kart teyidi bekliyor). Alınmayan: vngrs-web-corpus (CC BY-NC-SA).
+Aday ama alınmamış: Cosmos-Turkish-Corpus v1.0 (CC BY 4.0, kart 2026-12-24'te teyit edildi; taban model adayı, aşağıda). Alınmayan: vngrs-web-corpus (CC BY-NC-SA).
 
 Eski v1 derleminin kaynakları (Ekim 2026): Python belgeleri (PSF), GNU C kılavuzu (GNU FDL), cppreference (CC BY-SA 3.0), Cython belgeleri (Apache-2.0), OSTEP, Computer Science from the Bottom Up (GNU FDL), Dive into Systems (CC BY-NC-ND 4.0), Papers We Love GC makaleleri, Unix Time-Sharing System makalesi.
 
-## SFT verisi
-Kurulum: `scripts/build_sft_data.py` (ham açık setler + `data/gen/`) → `scripts/prepare_sft_data.py` (ikili + kayıp maskesi) → `scripts/train_sft.py`.
+## Taban model verisi (K39, K40): taslak, kullanıcı onayı bekliyor
+Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürütme, araç çağırma); CS bilgisi ağırlıktan çok dış bellekte (K38). Bütçe ~2B token (100M model için ~20 token/parametre; tahmin). Lisanslar 2026-12-24'te HF kartlarından ve API etiketinden okundu; boyutlar HF datasets-server'dan.
+
+### Aday kaynaklar
+| Kaynak | Ne verir | Lisans (kart) | Boyut | Durum |
+|---|---|---|---|---|
+| v4 kaynakları (FineWeb-Edu, kod, FineWeb2-HQ TR, Vikipedi, Stack Exchange, arXiv) | Genel dil, kod, Türkçe | Yukarıdaki tablo | Yerelde `data/processed/v4/` | Elde; yeniden karıştırılır |
+| rajpurkar/squad_v2 | Pasajlı soru-cevap, cevapsız sorular dahil ("bilmiyorum" becerisi) | CC BY-SA 4.0 | 18 MB, 142k | Aday |
+| hotpotqa/hotpot_qa | Çok adımlı soru-cevap, **çeldirici paragraflı** (RAFT biçimine doğrudan uyar) | CC BY-SA 4.0 | 747 MB, 203k | Aday |
+| ucinlp/drop | Pasaj üzerinde sayma/karşılaştırma akıl yürütmesi | CC BY-SA 4.0 | 12 MB, 87k | Aday |
+| google/boolq | Pasaja dayalı evet/hayır | CC BY-SA 3.0 | 5 MB, 13k | Aday |
+| deepmind/narrativeqa | Uzun metin (öykü/senaryo) okuma-anlama | Apache-2.0 | 260 MB, 29k | Aday |
+| HuggingFaceTB/cosmopedia | Sentetik ders kitabı/öykü; kart: Mixtral-8x7B-Instruct-v0.1 (Apache-2.0) ile üretilmiş | Apache-2.0 | 92 GB, 31M (alt küme akışla) | Aday |
+| ytu-ce-cosmos/Cosmos-Turkish-Corpus-v1.0 | ~15B token Türkçe web; kart: URL tekilleştirmesi var, içerik tekilleştirmesi gerekebilir | CC BY 4.0 (kart teyit edildi) | 22,8 GB, 9,1M (alt küme akışla) | Aday |
+| google/xquad (`tr`) | Türkçe pasajlı soru-cevap | CC BY-SA 4.0 | 3 MB | **Yalnız değerlendirme** (`data/eval/`) |
+| allenai/qasper | CS makaleleri üzerine soru-cevap | CC BY 4.0 | Yükleme betiği, boyut okunamadı | CS alan parçası için aday |
+| Üretim (izinli modeller, `scripts/gen_data.py`) | Türkçe pasajlı soru-cevap (Türkçe Vikipedi pasajı + çeldirici), araç çağırma (çalıştırılarak doğrulanan), sohbet | Model beyaz listesi | — | Yeni görevler gerekir; bütçe kullanıcıda |
+
+### Alınmayanlar (2026-12-24 taraması)
+- mandarjoshi/trivia_qa: lisans "unknown". stanfordnlp/coqa: "other", parçaları ticari olmayan lisanslı.
+- HuggingFaceTB/smoltalk: ana bileşeni Llama-3.1-405B-Instruct ile üretilmiş.
+- glaiveai/glaive-function-calling-v2, Team-ACE/ToolACE, NousResearch/hermes-function-calling-v1: Apache-2.0 etiketli ama kart üretimde kullanılan modeli söylemiyor (üretim yöntemi belirsiz → ilke gereği alınmaz).
+- Salesforce/xlam-function-calling-60k: CC BY 4.0, kart erişimi giriş istiyor; okunmadan alınmaz.
+- google-research-datasets/natural_questions: CC BY-SA 3.0 ama 58 GB; boş disk 41 GB. Şimdilik dışarıda.
+- allenai/quac: etiket MIT, kart dosya sunmuyor (yükleme betiği); açılıp lisansı okunmadan alınmaz.
+
+### Önerilen bileşim (oranlar öneri, kullanıcıyla kesinleşecek)
+| Bileşen | Kaynak | Pay |
+|---|---|---|
+| Genel İngilizce eğitici metin | FineWeb-Edu | %22 |
+| Türkçe web | FineWeb2-HQ TR (+ Cosmos TR) | %18 |
+| Kod | v4 kod | %15 |
+| Sentetik ders kitabı | Cosmopedia | %10 |
+| Vikipedi EN+TR, ilgili maddeler aynı bağlamda (In-Context Pretraining) | v4 Vikipedi yeniden işlenir | %10 |
+| Pasajlı okuma-anlama, RAFT biçimi (pasaj + çeldiriciler + pasaja dayanan cevap; bir kısmında doğru pasaj yok) | SQuAD v2, HotpotQA, DROP, BoolQ, NarrativeQA | %10 |
+| Stack Exchange | v4 | %7 |
+| Sohbet, araç çağırma, Türkçe pasajlı soru-cevap | OASST2 + üretim | %5 |
+| arXiv CS + yerel belgeler | v4 | %3 |
+
+ `scripts/build_sft_data.py` (ham açık setler + `data/gen/`) → `scripts/prepare_sft_data.py` (ikili + kayıp maskesi) → `scripts/train_sft.py`.
 
 **Kullanılan (2026-12-09):** OASST2 (Apache-2.0, gönüllü insan yazımı, çok turlu; Türkçesi çok az) + Turkish-Alpaca / Turkish-CodeAlpaca. 70.511 eğitim + 1.458 doğrulama.
 

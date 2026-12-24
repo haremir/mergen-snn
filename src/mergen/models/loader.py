@@ -35,6 +35,8 @@ def load_model(path: Path, device="cpu") -> Tuple[MergenLM, dict]:
         spike_levels=ckpt.get("spike_levels", 1),
         spike_signed=ckpt.get("spike_signed", False),
         dense_sites=ckpt.get("dense_sites", ()),
+        membrane_reset=ckpt.get("membrane_reset", False),
+        membrane_learnable=ckpt.get("membrane_learnable", False),
     )
     model.load_state_dict(state, strict=True)
     return model.to(device).eval(), ckpt

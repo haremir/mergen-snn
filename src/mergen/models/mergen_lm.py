@@ -19,7 +19,11 @@ Spike seviyesi (`spike_levels` = S): nöron token başına 0..S spike atar (`spi
 "satırı k kez topla" ya da S sanal zaman adımına açılmış ikili spike olarak çalışır.
 
 Zar potansiyeli token ekseninde taşınır: u_t = membrane_beta·u_{t−1} + x_t (sıfırlama yok;
-eğitimde paralel hesaplanabilsin diye doğrusal tutuldu).
+eğitimde paralel hesaplanabilsin diye doğrusal tutuldu). Seçenekler (ablasyon, HAFIZA 6.10):
+- `membrane_reset`: yumuşak sıfırlama, ateşlenen spike'lar zardan düşülür:
+  u_t = beta·(u_{t−1} − s_{t−1}·eşik) + x_t. Klasik LIF'e en yakın biçim; sıralı hesaplanır.
+- `membrane_learnable`: her nöron katmanı β'sını öğrenir (β = sigmoid(parametre),
+  başlangıç membrane_beta).
 """
 
 import math
@@ -102,18 +106,20 @@ def multi_spike(u: torch.Tensor, threshold: torch.Tensor, levels: int, signed: b
     return _MultiSpike.apply(u, threshold, levels, signed)
 
 
-def leaky_integrate(x: torch.Tensor, beta: float, state: Optional[torch.Tensor] = None):
+def leaky_integrate(x: torch.Tensor, beta, state: Optional[torch.Tensor] = None):
     """Zar potansiyelini token ekseninde taşır: u_t = beta * u_{t-1} + x_t (sıfırlama yok).
 
     state=None ise tüm dizi paralel hesaplanır (pencere her adımda ikiye katlanır);
     state verilirse önceki konumun zarından devam edilir (üretim adımı).
     Dönen: (u (B, T, H), son konumun zarı (B, 1, H)); beta=0 ise zar tutulmaz.
+    beta sayı veya gradyanlı skaler tensör (öğrenilebilir β) olabilir.
     """
-    if beta == 0.0:
+    beta_val = float(beta)
+    if beta_val == 0.0:
         return x, None
     u = x.float()
     shift = 1
-    while shift < u.size(1) and beta ** shift > 1e-7:
+    while shift < u.size(1) and beta_val ** shift > 1e-7:
         # F.pad yerine cat: PyTorch 2.4 CPU'da ConstantPadNd geri yayılımı bf16 altında hatalı sınır hesaplıyor
         u = u + (beta ** shift) * torch.cat([u.new_zeros(u.size(0), shift, u.size(2)), u[:, :-shift]], dim=1)
         shift *= 2
@@ -133,24 +139,66 @@ class SpikeNeuron(nn.Module):
     """
 
     def __init__(self, levels: int = 1, signed: bool = False, threshold: float = 0.5,
-                 membrane_beta: float = 0.0, scale_output: bool = True):
+                 membrane_beta: float = 0.0, scale_output: bool = True,
+                 membrane_reset: bool = False, membrane_learnable: bool = False):
         super().__init__()
         if levels < 1:
             raise ValueError("spike_levels en az 1 olmalı")
+        if membrane_learnable and not 0.0 < membrane_beta < 1.0:
+            raise ValueError("öğrenilebilir β için başlangıç membrane_beta 0 ile 1 arasında olmalı")
         self.levels, self.signed = int(levels), bool(signed)
         self.membrane_beta, self.scale_output = membrane_beta, scale_output
+        self.membrane_reset = bool(membrane_reset)
+        self.beta_logit = (nn.Parameter(torch.logit(torch.tensor(float(membrane_beta))))
+                           if membrane_learnable else None)
         self.register_buffer("threshold", torch.tensor(float(threshold)))
         self.neuron_rates: Optional[torch.Tensor] = None
         self.last_rate = torch.tensor(0.0)
         self.last_count = torch.tensor(0.0)
 
-    def forward(self, x: torch.Tensor, state: Optional[torch.Tensor] = None):
-        u, last = leaky_integrate(x, self.membrane_beta, state)
+    @property
+    def beta(self):
+        """Etkin zar sızıntı katsayısı: sabit sayı veya öğrenilen sigmoid(parametre)."""
+        return torch.sigmoid(self.beta_logit) if self.beta_logit is not None else self.membrane_beta
+
+    def _fire(self, u: torch.Tensor) -> torch.Tensor:
         if self.levels == 1 and not self.signed:
-            s = spike(u, self.threshold)
+            return spike(u, self.threshold)
+        return multi_spike(u, self.threshold, self.levels, self.signed)
+
+    def _integrate_with_reset(self, x: torch.Tensor, state: Optional[torch.Tensor]):
+        """Yumuşak sıfırlamalı zar; dönen (u, s, son zar).
+
+        Sıfırlama gradyandan ayrıldığı için u_t = β·u_{t−1} + (x_t − β·r_{t−1}), r = s·eşik:
+        önce r gradyansız ve sıralı bulunur (ucuz), sonra zar paralel yolla gradyanlı hesaplanır.
+        Sonuç adım adım sıralı hesapla birebir aynıdır.
+        """
+        beta, th = self.beta, self.threshold
+        with torch.no_grad():
+            b = float(beta)
+            carry = x.new_zeros(x.size(0), x.size(2), dtype=torch.float32) if state is None else state[:, 0].float()
+            xf, resets = x.detach().float(), []
+            for t in range(x.size(1)):
+                u_t = b * carry + xf[:, t]
+                mag = u_t.abs() if self.signed else u_t
+                n = torch.clamp(torch.floor(mag / th), 0, self.levels)
+                r_t = (torch.sign(u_t) * n if self.signed else n) * th
+                carry = u_t - r_t
+                resets.append(r_t)
+            r = torch.stack(resets, dim=1)
+        prev_r = torch.cat([r.new_zeros(r.size(0), 1, r.size(2)), r[:, :-1]], dim=1)
+        u, _ = leaky_integrate(x.float() - beta * prev_r, beta, state)
+        return u, self._fire(u), u[:, -1:] - r[:, -1:]
+
+    def forward(self, x: torch.Tensor, state: Optional[torch.Tensor] = None):
+        if self.membrane_reset and float(self.beta) > 0.0:
+            u, s, last = self._integrate_with_reset(x, state)
+        else:
+            u, last = leaky_integrate(x, self.beta, state)
+            s = self._fire(u)
+        if self.levels == 1 and not self.signed:
             active = s
         else:
-            s = multi_spike(u, self.threshold, self.levels, self.signed)
             # "En az bir spike" göstergesi; ölü nöron sigortasının gradyanı buradan akar.
             active = spike(u.abs() if self.signed else u, self.threshold)
         self.neuron_rates = active.float().mean(dim=(0, 1))
@@ -289,6 +337,8 @@ class MergenLM(nn.Module):
         spike_levels: int = 1,
         spike_signed: bool = False,
         dense_sites=(),
+        membrane_reset: bool = False,
+        membrane_learnable: bool = False,
     ):
         super().__init__()
         if spike_mode not in SPIKE_MODES:
@@ -306,9 +356,13 @@ class MergenLM(nn.Module):
         self.threshold, self.spiking, self.membrane_beta = threshold, spiking, membrane_beta
         self.spike_mode, self.spike_levels, self.spike_signed = spike_mode, spike_levels, spike_signed
         self.dense_sites = dense_sites
+        self.membrane_reset, self.membrane_learnable = bool(membrane_reset), bool(membrane_learnable)
+        if (membrane_reset or membrane_learnable) and spike_mode != "inputs":
+            raise ValueError("membrane_reset ve membrane_learnable yalnız inputs düzeninde kullanılır")
         self.tie_weights = True
 
-        spike_args = dict(levels=spike_levels, signed=spike_signed, threshold=threshold, membrane_beta=membrane_beta) if spiking else None
+        spike_args = dict(levels=spike_levels, signed=spike_signed, threshold=threshold, membrane_beta=membrane_beta,
+                          membrane_reset=self.membrane_reset, membrane_learnable=self.membrane_learnable) if spiking else None
         self.embed = nn.Embedding(vocab_size, embed_dim)
         cos, sin = build_rope_cache(max_seq, embed_dim // num_heads)
         self.register_buffer("rope_cos", cos, persistent=False)
@@ -334,6 +388,7 @@ class MergenLM(nn.Module):
             membrane_beta=self.membrane_beta, spike_mode=self.spike_mode,
             spike_levels=self.spike_levels, spike_signed=self.spike_signed, tie_weights=self.tie_weights,
             dense_sites=list(self.dense_sites),
+            membrane_reset=self.membrane_reset, membrane_learnable=self.membrane_learnable,
         )
 
     def _head(self, x: torch.Tensor, state: Optional[torch.Tensor] = None):
