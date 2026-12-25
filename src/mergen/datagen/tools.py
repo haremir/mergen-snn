@@ -19,7 +19,7 @@ SCHEMAS: Dict[str, dict] = {
         "parameters": {"expression": {"type": "string", "required": True}},
     },
     "convert_units": {
-        "description": "Convert a value between units of length, mass, temperature or time.",
+        "description": "Convert a value between units of length, mass, volume, temperature or time.",
         "parameters": {"value": {"type": "number", "required": True},
                        "from_unit": {"type": "string", "required": True},
                        "to_unit": {"type": "string", "required": True}},
@@ -77,13 +77,29 @@ MISSING_CAPABILITIES = [
 _UNITS = {
     "length": {"mm": 0.001, "cm": 0.01, "m": 1.0, "km": 1000.0, "inch": 0.0254, "foot": 0.3048, "mile": 1609.344},
     "mass": {"g": 0.001, "kg": 1.0, "lb": 0.45359237, "ton": 1000.0},
-    "time": {"s": 1.0, "min": 60.0, "h": 3600.0, "day": 86400.0},
+    "time": {"s": 1.0, "min": 60.0, "h": 3600.0, "day": 86400.0, "week": 604800.0},
+    "volume": {"ml": 0.001, "l": 1.0, "cup": 0.2365882365, "tbsp": 0.01478676478, "tsp": 0.00492892159,
+               "gallon": 3.785411784},
 }
+_UNITS["mass"]["oz"] = 0.028349523125
 _ALIASES = {"meter": "m", "metre": "m", "kilometer": "km", "kilometre": "km", "centimeter": "cm", "millimeter": "mm",
             "inches": "inch", "in": "inch", "feet": "foot", "ft": "foot", "miles": "mile", "mi": "mile",
             "gram": "g", "kilogram": "kg", "pound": "lb", "lbs": "lb", "tonne": "ton",
             "second": "s", "sec": "s", "minute": "min", "hour": "h", "hr": "h", "days": "day",
-            "celsius": "c", "°c": "c", "fahrenheit": "f", "°f": "f", "kelvin": "k"}
+            "celsius": "c", "°c": "c", "fahrenheit": "f", "°f": "f", "kelvin": "k",
+            "ounce": "oz", "milliliter": "ml", "millilitre": "ml", "liter": "l", "litre": "l",
+            "tablespoon": "tbsp", "teaspoon": "tsp", "hours": "h", "minutes": "min", "seconds": "s"}
+
+
+def _unit(u: str) -> str:
+    u = u.strip().lower()
+    if u in _ALIASES:
+        return _ALIASES[u]
+    if u.endswith("s") and u[:-1] in _ALIASES:  # çoğul: grams, cups, liters
+        return _ALIASES[u[:-1]]
+    if u.endswith("s") and any(u[:-1] in t for t in _UNITS.values()):
+        return u[:-1]
+    return u
 WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
 
@@ -134,7 +150,7 @@ def calculator(expression: str, **_):
 
 
 def convert_units(value, from_unit: str, to_unit: str, **_):
-    a, b = (_ALIASES.get(u.strip().lower(), u.strip().lower()) for u in (from_unit, to_unit))
+    a, b = _unit(from_unit), _unit(to_unit)
     temps = {"c", "f", "k"}
     if a in temps and b in temps:
         c = {"c": value, "f": (value - 32) * 5 / 9, "k": value - 273.15}[a]
@@ -212,6 +228,10 @@ FUNCTIONS: Dict[str, Callable] = {
 
 def robot_state(rng: random.Random) -> dict:
     return {"distance_cm": rng.randint(8, 250), "battery": rng.randint(5, 100)}
+
+
+def required_args(name: str) -> List[str]:
+    return [k for k, v in SCHEMAS[name]["parameters"].items() if v.get("required")]
 
 
 def tool_specs(names: List[str]) -> List[dict]:

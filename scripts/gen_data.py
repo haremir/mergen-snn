@@ -65,7 +65,7 @@ def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir:
             out = client.chat(cfg["prompt"](spec), json_mode=cfg.get("json", False))
             kwargs = {"run_tests": run_tests} if task == "code" else {}
             rows = cfg["parse"](spec, out, **kwargs)
-        kept = [r for r in rows if identity_ok(r)]
+        kept = [{k: v for k, v in r.items() if k != "_context"} for r in rows if identity_ok(r)]
         if not kept:
             stats["identity"] += 1
             raise ValueError("kimlik süzgeci")

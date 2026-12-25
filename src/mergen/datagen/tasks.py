@@ -118,7 +118,11 @@ FOREIGN_IDENTITY = re.compile(
 
 
 def identity_ok(record: dict) -> bool:
-    return not FOREIGN_IDENTITY.search(json.dumps(record, ensure_ascii=False))
+    """Kaynak metinde (record["_context"], ör. Vikipedi pasajı) zaten geçen adlar sızıntı sayılmaz
+    (Claude Debussy, Frédéric Mistral gibi)."""
+    context = str(record.get("_context", "")).lower()
+    body = json.dumps({k: v for k, v in record.items() if k != "_context"}, ensure_ascii=False)
+    return all(m.group().lower() in context for m in FOREIGN_IDENTITY.finditer(body))
 
 
 def lang_ok(text: str, lang: str) -> bool:
@@ -288,6 +292,21 @@ def prompt_unknown(spec) -> List[dict]:
 # ---- Araç çağırma (K42): çağrılar gerçekten çalıştırılır, son cevap gerçek sonuçla yazılır ----
 
 TOOL_SCENARIOS = [("single", 0.45), ("parallel", 0.2), ("none", 0.13), ("missing", 0.12), ("clarify", 0.1)]
+# Çeşitlilik tohumları: pilotta aynı sahneler (kek zamanlayıcısı, 14 Mart) tekrarlandı.
+TOOL_SETTINGS = [
+    "a student doing homework", "a teacher preparing a lesson", "a parent at home with kids", "someone cooking dinner",
+    "a robotics club meeting", "a small robot on a classroom desk", "a robot in a living room", "a robot in a warehouse aisle",
+    "planning a trip", "a farmer checking the calendar", "a shop owner doing quick math", "a nurse planning shifts",
+    "a programmer writing documentation", "someone training for a race", "a gardener", "a carpenter measuring wood",
+    "a science fair project", "a birthday party plan", "a library visit", "a football practice", "a chess club",
+    "a camping trip", "moving to a new flat", "a music lesson", "a museum visit", "an exam week",
+]
+USER_STYLES = ["short and direct", "polite and detailed", "casual, with a typo or two", "a bit in a hurry",
+               "curious, adds one sentence of context", "speaks to the robot directly", "a child asking simply"]
+NONE_TOPICS = ["a fun fact about animals", "advice on studying", "how a computer works", "a joke", "how to stay motivated",
+               "what a robot is", "a book recommendation", "how rainbows form", "a short history question",
+               "why the sky is blue", "how to start learning to code", "greeting Mergen", "thanking Mergen",
+               "how plants grow", "what Mergen can do"]
 TOOL_SYSTEM = {"tr": "Sen Mergen'sin, yardımsever bir asistansın. Gerektiğinde aşağıdaki araçları çağırabilirsin.",
                "en": "You are Mergen, a helpful assistant. You can call the tools below when needed."}
 
@@ -308,10 +327,19 @@ def specs_tool_call(n: int, seed: int) -> List[dict]:
     for i in range(n):
         tools = rng.sample(names, rng.randint(3, 6))
         kind = _pick(rng, TOOL_SCENARIOS)
+        pool = [t for t in tools if T.required_args(t)] if kind == "clarify" else tools
+        if not pool:  # eksik bilgi ancak zorunlu argümanı olan bir araçta sorulabilir
+            pool = [rng.choice([t for t in names if T.required_args(t)])]
+            tools = tools[:-1] + pool
+        day = rng.randrange(0, 365 * 10)
         spec = {"task": "tool_call", "lang": rng.choice(["tr", "tr", "tr", "en", "en"]), "kind": kind, "tools": tools,
-                "focus": rng.sample(tools, 2 if kind == "parallel" else 1), "state": T.robot_state(rng), "i": i}
+                "focus": rng.sample(pool, 2 if kind == "parallel" else 1), "state": T.robot_state(rng),
+                "setting": rng.choice(TOOL_SETTINGS), "style": rng.choice(USER_STYLES),
+                "date": T.add_days("2021-01-01", day)["date"], "i": i}
         if kind == "missing":
             spec["missing"] = rng.choice(T.MISSING_CAPABILITIES)
+        if kind == "none":
+            spec["topic"] = rng.choice(NONE_TOPICS)
         specs.append(spec)
     return specs
 
@@ -327,17 +355,18 @@ def prompt_tool_call(spec) -> List[dict]:
     ask = {
         "single": f"The user's request needs exactly one call to {focus}. Fill every required argument with concrete values taken from the user's words.",
         "parallel": f"The user's request needs one call to each of {focus} (independent calls, any order). Fill every required argument from the user's words.",
-        "none": "The user's message (small talk or a general question) needs no tool. Write Mergen's direct reply (1-3 sentences) in \"assistant\".",
+        "none": f"The user's message is about {spec.get('topic', 'small talk')} and needs no tool. Write Mergen's direct reply (1-3 sentences) in \"assistant\".",
         "missing": f"The user asks for {spec.get('missing', '')}, which none of the tools can do. In \"assistant\", Mergen briefly says it cannot do that with its current tools and mentions what it can do instead.",
-        "clarify": f"The user wants something that needs {focus}, but leaves out a required value. In \"assistant\", Mergen asks one short question for the missing value.",
+        "clarify": f"The user wants something that needs {focus}, but leaves out one required argument ({', '.join(T.required_args(spec['focus'][0]))}), so the call is impossible without it. In \"assistant\", Mergen asks one short question for exactly that missing value.",
     }[spec["kind"]]
     calls = '"calls": [{"name": "...", "arguments": {...}}]' if spec["kind"] in ("single", "parallel") else '"calls": [], "assistant": "..."'
     return [{"role": "user", "content": (
         "You write training data for Mergen, a small offline assistant that can call tools.\n"
         f"Available tools: {tools}\n\n"
         f"Write one realistic user message in {lang}. {ask} "
-        "Vary the wording and the situation (home, school, a robot on a table, travel, cooking...). "
-        "Use numbers and dates naturally; dates in arguments use YYYY-MM-DD. "
+        f"Situation: {spec.get('setting', 'everyday life')}. User style: {spec.get('style', 'natural')}. "
+        f"If a date is needed, use one near {spec.get('date', '2026-01-01')}; dates in arguments use YYYY-MM-DD. "
+        "Pick fresh, specific numbers. "
         f"Return only JSON: {{\"user\": \"...\", {calls}}}")}]
 
 
@@ -347,7 +376,8 @@ def prompt_tool_answer(spec, user: str, calls: List[dict], results: List[dict]) 
         f"Mergen (a friendly assistant) called tools for this user message: {json.dumps(user, ensure_ascii=False)}\n"
         f"Calls and their real results: {pairs}\n\n"
         f"Write Mergen's final reply to the user in {LANG_NAME[spec['lang']]}, 1-3 sentences, using only these results "
-        "(state the numbers as they are). If a result has an error, explain it plainly and suggest what to do. "
+        "(keep the numbers; long decimals may be rounded to 2 places). If a result has an error, explain it plainly "
+        "and suggest what to do. Do not promise anything the tools did not do. "
         'Return only JSON: {"assistant": "..."}')}]
 
 
@@ -452,7 +482,8 @@ def parse_tr_rc(spec, out: str) -> List[dict]:
     for item in extract_json(out).get("qa", []):
         q, a = str(item.get("question", "")).strip(), str(item.get("answer", "")).strip()
         short, ev = str(item.get("short_answer", "")).strip(), str(item.get("evidence", "")).strip()
-        if q and a and short and len(ev) >= 15 and _norm(ev) in passage and _norm(short) in passage and lang_ok(a, "tr"):
+        if q and a and short and len(ev) >= 15 and _norm(ev) in passage and _norm(short) in passage and lang_ok(a, "tr") \
+                and identity_ok({"q": q, "a": a, "_context": gold["text"] + " " + gold["title"]}):
             qas.append((q, a, short))
     if not qas:
         raise ValueError("pasaja dayanan soru yok")
@@ -463,7 +494,8 @@ def parse_tr_rc(spec, out: str) -> List[dict]:
         docs = distractors[:spec["pos"]] + [(gold["title"], gold["text"])] + distractors[spec["pos"]:]
         cite = _cite([spec["pos"] + 1], "tr")
         text = render(docs, [(q, f"{a} {cite}") for q, a, _ in qas], lang="tr")
-    return [{"task": "tr_rc", "lang": "tr", "text": text, "source": f"wikipedia-tr:{gold['title']}"}]
+    context = " ".join(f"{t} {x}" for t, x in [(gold["title"], gold["text"])] + distractors)
+    return [{"task": "tr_rc", "lang": "tr", "text": text, "source": f"wikipedia-tr:{gold['title']}", "_context": context}]
 
 
 TASKS: Dict[str, dict] = {

@@ -183,3 +183,18 @@ def test_wiki_passages_from_articles(tmp_path):
     n = fetch_wiki_passages(10, tmp_path / "p.jsonl", articles=articles)
     rows = [json.loads(line) for line in open(tmp_path / "p.jsonl", encoding="utf-8")]
     assert n == len(rows) == 10 and all(r["title"].startswith("Makale") for r in rows)
+
+
+def test_identity_filter_allows_names_from_source_text():
+    assert t.identity_ok({"text": "Frédéric Mistral ödül aldı.", "_context": "Frédéric Mistral 1904'te ödül aldı."})
+    assert not t.identity_ok({"text": "Ben Mistral tarafından eğitildim.", "_context": "Kediler hakkında pasaj."})
+
+
+def test_tool_specs_clarify_has_required_args_and_units():
+    from mergen.datagen import tools as T
+    specs = t.specs_tool_call(300, 5)
+    clarify = [s for s in specs if s["kind"] == "clarify"]
+    assert clarify and all(T.required_args(s["focus"][0]) and s["focus"][0] in s["tools"] for s in clarify)
+    assert len({s["setting"] for s in specs}) > 10 and len({s["date"] for s in specs}) > 100
+    assert T.convert_units(350, "grams", "ounces")["value"] == pytest.approx(12.345886, abs=1e-5)
+    assert T.convert_units(500, "milliliters", "cups")["value"] == pytest.approx(2.113376, abs=1e-5)
