@@ -314,15 +314,20 @@ Aktiflik hedefinin kökeni (kullanıcı, 2026-12-24): eski modellerde eğitimin 
 
 ---
 
-### 6.11 Kalan farkın kaynağı: spike yerleri (2026-12-25, koşuyor)
-a6 düzenine (β=0, çıkış ve Q/K float, hedef %15; val 5,917) birer spike yeri daha float eklenir; hangisi farkı en çok kapatırsa kalan fark oradan gelir. Bu bir teşhis: amaç yerleri float bırakmak değil, pahalı yeri bulup orada spike biçimini iyileştirmek. 4 koşu paralel, 3'er iş parçacığı.
+### 6.11 Kalan farkın kaynağı: spike yerleri (2026-12-25)
+a6 düzenine (β=0, çıkış ve Q/K float, hedef %15; val 5,917) birer spike yeri daha float eklenir; hangisi farkı en çok kapatırsa kalan fark oradan gelir. Bu bir teşhis: amaç yerleri float bırakmak değil, pahalı yeri bulup orada spike biçimini iyileştirmek. 4 koşu paralel, 3'er iş parçacığı (adım ~6,6 s; kaliteyi etkilemez). Aynı 9,8M token, 1200 adım. a6'da kalan fark 5,917 − 5,260 = 0,657.
 
-| Koşu | Float eklenen yer |
-|---|---|
-| a11_a6_densev | W_v girişi |
-| a12_a6_denseattnout | W_o girişi |
-| a13_a6_denseffnin | W_1/W_2 girişi |
-| a14_a6_denseffnmid | W_3 girişi |
+| Koşu | Float eklenen yer | Val | a6'ya göre kazanç | Kalan farkın payı | Toplam kapanan | Aktiflik |
+|---|---|---|---|---|---|---|
+| a11_a6_densev | W_v girişi | 5,802 | 0,115 | %18 | %63 | %17 |
+| a12_a6_denseattnout | W_o girişi | 5,868 | 0,049 | %7 | %58 | %19 |
+| a13_a6_denseffnin | W_1/W_2 girişi | **5,735** | **0,182** | **%28** | %67 | %17 |
+| a14_a6_denseffnmid | W_3 girişi | 5,814 | 0,103 | %16 | %62 | %17 |
+
+Sonuç:
+- Tek bir suçlu yer yok; bedel dört yere yayılmış. Kazançların toplamı 0,449 (kalan farkın %68'i); geri kalan ~0,21 yerlerin birlikte etkisi.
+- En pahalısı FFN girişi (iki büyük matrisi besliyor), en ucuzu dikkat çıkışı.
+- Bedelin her yere yayılması, sorunun tek bir yapıdan değil spike girişlerin genel nicemleme hassasiyetinden geldiğini gösteriyor. Sıradaki deney tüm yerleri birden etkileyen düzeltmeler: kanal başına ölçek, öğrenilen eşik; önce FFN girişinde.
 
 ## 7. Veri ve tokenizer geçmişi
 
@@ -407,7 +412,7 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 
 ## 11. Açık sorular ve sıradaki adımlar
 
-1. **Spike girişli mimarinin kalite farkı (6.8–6.10):** CPU ablasyonunda en büyük kaynak sıfırlamasız zar; β=0 + çıkış/Q-K float farkın %55'ini kapatıyor (6.9). Zar biçimi ve aktiflik hedefi koşuları sürüyor (6.10). Sonra: kalan farkın kaynağı (kalan spike yerleri, S nicemleme), öğrenilen eşik veya kanal başına ölçek.
+1. **Spike girişli mimarinin kalite farkı (6.8–6.11):** CPU ablasyonunda en büyük kaynak sıfırlamasız zar; β=0 + çıkış/Q-K float farkın %55'ini kapatıyor (6.9); zar sıfırlama ve öğrenilen β β=0'ı geçemedi (6.10). Kalan fark tek yerde değil, dört spike yerine yayılmış (en çok FFN girişi, 6.11). Sıradaki: kanal başına ölçek ve öğrenilen eşik (önce FFN girişinde, sonra tümünde).
 2. **Rust çıkarım motoru (K27):** int8 ağırlık, KV cache, tokenizer, seyrek "aktif satırları topla" çekirdeği, NEON; doğruluk PyTorch çıktısıyla birebir test edilir; ARM'a çapraz derleme.
 3. **Veri:** taban model verisi taslağı (K40, `docs/VERI.md`). Okuma-anlama setleri indiriliyor.
 4. **Büyük model:** boyut (~50M mı 107M mi) yeni mimari sonuçlarına ve bütçeye göre.
@@ -473,3 +478,5 @@ Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyl
 **2026-12-24 (akşam)** — a8–a10 bitti (6.10): sıfırlamalı zar 6,018, öğrenilen β 6,181 (β 0,5 → 0,35–0,49), hedef %25 5,890; a6 (5,917, %17) en iyi denge olarak kalıyor. K28 "Yerini aldı" (K39/K40; kullanıcı: yeni mimari kararıyla zaten geçersiz), mimari hedef 1. bölüme yazıldı. Okuma-anlama setleri indirildi (`data/raw/rc/`, ~375 MB; NarrativeQA gerçekte 3,2 GB olduğu için alınmadı). Kullanıcı disk temizliği istedi (yalnız Bannerlord, Battlefront II, Isonzo kalsın); döküm çıkarıldı, silme onay bekliyor.
 
 **2026-12-25** — Kullanıcı onayıyla: 11 commit push edildi; disk temizliği tamamlandı (boş alan 70 → 114 GB; ara checkpoint'ler, v4 karışım kopyaları, HF önbelleği, Temp, Masaüstündeki mergenX, mergenX_demo, social-media-ads-phishing; bölüm 9). Kalan farkın kaynağı için a11–a14 başladı (6.11). Okuma-anlama verisi RAFT biçimine çevrildi (K41): `rc_squad` 19k örnek, `rc_hotpot` 90k, `rc_drop` 5,6k, `rc_boolq` 9,4k; toplam ~425M karakter ≈ ~100M token (tahmin, tokenize edilmedi). Hedef payın (%10 ≈ 200M) yarısı; farklı tohumla ikinci geçiş veya ek set gerekebilir. Testler 83/83.
+
+**2026-12-25 (akşam)** — a11–a14 bitti (6.11): a6'ya birer yer float eklenince W_v 5,802, W_o 5,868, FFN girişi 5,735, FFN ara 5,814. Kalan fark tek yerde değil, dört yere yayılmış (en çok FFN girişi, %28); sıradaki deney kanal başına ölçek ve öğrenilen eşik.
