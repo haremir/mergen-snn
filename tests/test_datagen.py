@@ -198,3 +198,34 @@ def test_tool_specs_clarify_has_required_args_and_units():
     assert len({s["setting"] for s in specs}) > 10 and len({s["date"] for s in specs}) > 100
     assert T.convert_units(350, "grams", "ounces")["value"] == pytest.approx(12.345886, abs=1e-5)
     assert T.convert_units(500, "milliliters", "cups")["value"] == pytest.approx(2.113376, abs=1e-5)
+
+
+SYNTH_TOOLS = [
+    {"name": "get_joint_angle", "description": "Read a servo joint angle.", "parameters": {"type": "object",
+     "properties": {"joint": {"type": "string", "enum": ["elbow", "wrist"]}}, "required": ["joint"]}},
+    {"name": "rotate_joint", "description": "Rotate a servo joint to an absolute angle in degrees.", "parameters": {"type": "object",
+     "properties": {"joint": {"type": "string", "enum": ["elbow", "wrist"]}, "angle_deg": {"type": "number"}},
+     "required": ["joint", "angle_deg"]}, "returns": {"angle_deg": "number"}},
+]
+
+
+def _synth(steps, answer, kind="sequential"):
+    spec = {"task": "tool_call_synth", "lang": "tr", "kind": kind, "domain": "robot kolu", "i": 0}
+    out = json.dumps({"tools": SYNTH_TOOLS, "user": "Dirseği şu anki açısından 3 derece ileri götürür müsün?", "steps": steps, "assistant": answer})
+    return t.parse_tool_call_synth(spec, out)
+
+
+def test_tool_call_synth_checks_schema_and_dependency():
+    read = {"call": {"name": "get_joint_angle", "arguments": {"joint": "elbow"}}, "result": {"angle_deg": 42}}
+    move = {"call": {"name": "rotate_joint", "arguments": {"joint": "elbow", "angle_deg": 45}}, "result": {"angle_deg": 45}}
+    row = _synth([read, move], "Dirseği 42 dereceden 45 dereceye çevirdim.")[0]
+    assert [m["role"] for m in row["messages"]] == ["user", "assistant", "tool", "assistant", "tool", "assistant"]
+    assert all("returns" not in tool for tool in row["tools"])
+    no_dep = dict(move, call={"name": "rotate_joint", "arguments": {"joint": "elbow", "angle_deg": 90}}, result={"angle_deg": 90})
+    with pytest.raises(ValueError):  # ikinci çağrı ilk sonuca dayanmıyor (42 + 3 yerine 90)
+        _synth([dict(read, result={"angle_deg": 42, "joint": "x"}), no_dep], "Dirseği 90 dereceye çevirdim.")
+    bad_enum = dict(move, call={"name": "rotate_joint", "arguments": {"joint": "knee", "angle_deg": 45}})
+    with pytest.raises(ValueError):
+        _synth([read, bad_enum], "Dirseği 45 dereceye çevirdim.")
+    with pytest.raises(ValueError):  # senaryo tek çağrı istiyor
+        _synth([read, move], "Dirseği 45 dereceye çevirdim.", kind="single")

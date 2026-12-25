@@ -1,4 +1,5 @@
-"""Araç çağırma verisi için gerçek, deterministik araçlar (K42).
+"""Araç çağırma verisi için gerçek, deterministik araçlar (K42) ve OpenAI/LangChain biçimli
+araç tanımlarını doğrulayan genel denetçi (K43).
 
 Üretici model yalnız kullanıcı isteğini ve araç çağrılarını yazar; çağrılar burada şemaya göre
 doğrulanır ve gerçekten çalıştırılır. Son cevap, gerçek sonuçlar verilerek ayrıca yazdırılır.
@@ -11,6 +12,7 @@ import datetime as dt
 import math
 import operator
 import random
+import re
 from typing import Callable, Dict, List
 
 SCHEMAS: Dict[str, dict] = {
@@ -253,6 +255,10 @@ def _check_type(value, kind: str) -> bool:
         return isinstance(value, int) and not isinstance(value, bool)
     if kind == "number":
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+    if kind == "boolean":
+        return isinstance(value, bool)
+    if kind == "array":
+        return isinstance(value, list)
     return False
 
 
@@ -286,3 +292,67 @@ def execute(call: dict, state: dict) -> dict:
 
 def result_numbers(result: dict) -> List[float]:
     return [float(v) for v in result.values() if isinstance(v, (int, float)) and not isinstance(v, bool)]
+
+
+# ---- Genel araç tanımları (K43): OpenAI "function" biçimi, LangChain bind_tools ile aynı ----
+
+NAME = re.compile(r"^[a-z][a-z0-9_]{1,40}$")
+TYPES = {"string", "number", "integer", "boolean", "array"}
+
+
+def check_tool_def(tool: dict) -> dict:
+    """{"name", "description", "parameters": {"type": "object", "properties", "required"}} denetler;
+    yalnız bu alanları döndürür (üreticinin eklediği "returns" vb. modele gösterilmez)."""
+    if not isinstance(tool, dict) or not NAME.match(str(tool.get("name", ""))):
+        raise ToolError("araç adı geçersiz")
+    desc = str(tool.get("description", "")).strip()
+    params = tool.get("parameters") or {"type": "object", "properties": {}}
+    props, required = params.get("properties") or {}, params.get("required") or []
+    if not desc or params.get("type") != "object" or not isinstance(props, dict) or len(props) > 6:
+        raise ToolError("araç tanımı bozuk")
+    for key, spec in props.items():
+        if not NAME.match(key) or not isinstance(spec, dict) or spec.get("type") not in TYPES:
+            raise ToolError(f"parametre bozuk: {key}")
+        if "enum" in spec and not (isinstance(spec["enum"], list) and spec["enum"]):
+            raise ToolError(f"enum bozuk: {key}")
+    if not isinstance(required, list) or set(required) - set(props):
+        raise ToolError("required bozuk")
+    clean = {k: {kk: vv for kk, vv in v.items() if kk in ("type", "description", "enum", "items")} for k, v in props.items()}
+    return {"name": tool["name"], "description": desc,
+            "parameters": {"type": "object", "properties": clean, "required": list(required)}}
+
+
+def check_call(call: dict, tools: Dict[str, dict]) -> dict:
+    """Çağrıyı verilen tanımlara göre doğrular (eğitimde görülmemiş araçlar için)."""
+    if not isinstance(call, dict) or call.get("name") not in tools:
+        raise ToolError(f"tanımsız araç: {call.get('name') if isinstance(call, dict) else call}")
+    args = call.get("arguments") or {}
+    if not isinstance(args, dict):
+        raise ToolError("arguments nesne değil")
+    params = tools[call["name"]]["parameters"]
+    props = params["properties"]
+    if set(args) - set(props):
+        raise ToolError(f"bilinmeyen argüman: {sorted(set(args) - set(props))}")
+    for key in params["required"]:
+        if key not in args:
+            raise ToolError(f"eksik argüman: {key}")
+    for key, value in args.items():
+        spec = props[key]
+        ok = _check_type(value, spec["type"]) or (spec["type"] == "number" and isinstance(value, int) and not isinstance(value, bool))
+        if not ok or ("enum" in spec and value not in spec["enum"]):
+            raise ToolError(f"geçersiz değer: {key}={value!r}")
+    return {"name": call["name"], "arguments": args}
+
+
+def scalar_values(obj) -> List[str]:
+    """Bir sonuçtaki sayı ve kısa metin değerleri (sıralı çağrı bağımlılığını denetlemek için)."""
+    if isinstance(obj, dict):
+        return [v for x in obj.values() for v in scalar_values(x)]
+    if isinstance(obj, list):
+        return [v for x in obj for v in scalar_values(x)]
+    if isinstance(obj, bool) or obj is None:
+        return []
+    if isinstance(obj, (int, float)):
+        return [str(_num(obj))]
+    text = str(obj).strip()
+    return [text.lower()] if 0 < len(text) <= 60 else []

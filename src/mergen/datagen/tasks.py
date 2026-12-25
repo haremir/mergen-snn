@@ -434,6 +434,103 @@ def run_tool_call(spec, chat) -> List[dict]:
     return [{**base, "messages": messages}]
 
 
+# ---- Eğitimde görülmemiş araçlar (K43): üretici araç tanımlarını da icat eder ----
+# LangChain'de araçları kullanıcı tanımlar (ör. robot motoru); model adları ezberlememeli, verilen
+# tanımı okuyup çağırmalı. Araç sonuçları burada ortamın parçasıdır (bağlamda verilir); modelin
+# öğrendiği şey sonucu okuyup kullanmak, sonuç uydurmak değil.
+
+SYNTH_DOMAINS = [
+    ("robot kolu: eklem servoları, tutucu (gripper)", 3), ("tekerlekli robot: sol/sağ motor, hız, yön", 3),
+    ("insansı robot: baş, kol ve bacak servoları, denge sensörü (IMU)", 3), ("robot sensörleri: mesafe, sıcaklık, ışık, kamera ile nesne algılama", 3),
+    ("robot LED'leri, hoparlör ve ekran yüzü", 2), ("Raspberry Pi GPIO pinleri ve röle", 2), ("akıllı ev: ışık, termostat, priz, perde", 2),
+    ("okul: ders programı, not hesaplama, ödev listesi", 1), ("takvim ve hatırlatıcılar", 1), ("küçük bir dükkânın stok kaydı", 1),
+    ("kütüphane kitap arama ve ödünç alma", 1), ("hava istasyonu ölçümleri (yerel sensör)", 1), ("müzik çalar", 1),
+    ("dosya ve not defteri (yerel)", 1), ("bitki sulama sistemi", 1), ("drone: kalkış, iniş, irtifa, yön", 1),
+]
+SYNTH_SCENARIOS = [("single", 0.4), ("sequential", 0.25), ("parallel", 0.12), ("clarify", 0.11), ("none", 0.12)]
+
+
+def specs_tool_call_synth(n: int, seed: int) -> List[dict]:
+    rng = random.Random(seed)
+    domains = [d for d, w in SYNTH_DOMAINS for _ in range(w)]
+    return [{"task": "tool_call_synth", "lang": rng.choice(["tr", "tr", "tr", "en", "en"]), "domain": rng.choice(domains),
+             "kind": _pick(rng, SYNTH_SCENARIOS), "n_tools": rng.randint(2, 5), "style": rng.choice(USER_STYLES), "i": i}
+            for i in range(n)]
+
+
+def prompt_tool_call_synth(spec) -> List[dict]:
+    lang = LANG_NAME[spec["lang"]]
+    ask = {
+        "single": "The user's request needs exactly one tool call.",
+        "sequential": "The user's request needs two calls in order: the second call's arguments must use a value returned by the first call.",
+        "parallel": "The user's request needs two independent calls.",
+        "clarify": "The user's request needs a tool but leaves out a required argument; steps is empty and Mergen asks one short question for exactly that value.",
+        "none": "The user's message needs no tool (small talk or a general question); steps is empty and Mergen answers directly.",
+    }[spec["kind"]]
+    return [{"role": "user", "content": (
+        "You write training data for Mergen, a small offline assistant that controls devices and robots through tools "
+        "defined by the developer at runtime.\n"
+        f"Domain: {spec['domain']}. Invent {spec['n_tools']} realistic tools for it in OpenAI function format: "
+        '{"name": snake_case English, "description": short English, "parameters": {"type": "object", "properties": '
+        '{arg: {"type": string|number|integer|boolean|array, "description": ..., optional "enum": [...]}}, "required": [...]}}. '
+        "Use physical units in argument names or descriptions where relevant (degrees, cm, percent, ms).\n"
+        f"Then write one realistic user message in {lang} (style: {spec['style']}). {ask} "
+        "For each call give a plausible tool result as a JSON object (a device would return this; errors are allowed rarely). "
+        f"Finally write Mergen's reply in {lang}, 1-3 sentences, using only the results.\n"
+        'Return only JSON: {"tools": [...], "user": "...", "steps": [{"call": {"name": "...", "arguments": {...}}, '
+        '"result": {...}}], "assistant": "..."}')}]
+
+
+def depends_on(args: dict, result: dict, first_args: dict, user: str) -> bool:
+    """İkinci çağrı ilk sonuçtan bir değeri aynen ya da kullanıcının verdiği bir sayıyla işlenmiş
+    hâliyle kullanıyor mu? (ör. açı 42 okundu, "3 derece ilerlet" → 45)"""
+    got = set(T.scalar_values(result)) - set(T.scalar_values(first_args))
+    if got & set(T.scalar_values(args)):
+        return True
+    rs = [float(v) for v in got if re.fullmatch(r"-?\d+(?:\.\d+)?", v)]
+    xs = [float(v) for v in T.scalar_values(args) if re.fullmatch(r"-?\d+(?:\.\d+)?", v)]
+    us = _numbers_in(user)
+    close = lambda a, b: abs(a - b) <= max(0.011, abs(b) * 0.005)
+    return any(close(x, y) for x in xs for r in rs for u in us for y in (r + u, r - u, r * u) + ((r / u,) if u else ()))
+
+
+def parse_tool_call_synth(spec, out: str) -> List[dict]:
+    obj = extract_json(out)
+    try:
+        tools = [T.check_tool_def(t) for t in obj.get("tools") or []]
+        by_name = {t["name"]: t for t in tools}
+        if len(by_name) != len(tools) or not 2 <= len(tools) <= 6:
+            raise ValueError("araç sayısı")
+        steps = obj.get("steps") or []
+        calls = [T.check_call(s.get("call"), by_name) for s in steps]
+    except (T.ToolError, AttributeError, TypeError) as error:
+        raise ValueError(str(error))
+    results = [s.get("result") for s in steps]
+    if any(not isinstance(r, dict) or not r for r in results):
+        raise ValueError("sonuç bozuk")
+    user, answer = str(obj.get("user", "")).strip(), str(obj.get("assistant", "")).strip()
+    if not user or not answer or not lang_ok(user, spec["lang"]) or not lang_ok(answer, spec["lang"]):
+        raise ValueError("mesaj yok veya yanlış dil")
+    want = {"single": 1, "sequential": 2, "parallel": 2, "clarify": 0, "none": 0}[spec["kind"]]
+    if len(calls) != want:
+        raise ValueError("çağrı sayısı senaryoya uymuyor")
+    if spec["kind"] == "sequential" and not depends_on(calls[1]["arguments"], results[0], calls[0]["arguments"], user):
+        raise ValueError("ikinci çağrı ilk sonucu kullanmıyor")
+    if calls and not answer_uses_results(answer, [results[-1]]):
+        raise ValueError("son cevap sonucu kullanmıyor")
+    messages = [{"role": "user", "content": user}]
+    if spec["kind"] == "parallel":
+        messages.append({"role": "assistant", "content": "", "tool_calls": calls})
+        messages += [{"role": "tool", "name": c["name"], "content": json.dumps(r, ensure_ascii=False)} for c, r in zip(calls, results)]
+    else:
+        for c, r in zip(calls, results):
+            messages += [{"role": "assistant", "content": "", "tool_calls": [c]},
+                         {"role": "tool", "name": c["name"], "content": json.dumps(r, ensure_ascii=False)}]
+    messages.append({"role": "assistant", "content": answer})
+    return [{"task": "tool_call_synth", "lang": spec["lang"], "system": TOOL_SYSTEM[spec["lang"]], "tools": tools,
+             "kind": spec["kind"], "domain": spec["domain"], "messages": messages}]
+
+
 # ---- Türkçe pasajlı soru-cevap (K41 biçimi, Türkçe etiketler) ----
 
 PASSAGES_TR = Path(__file__).resolve().parents[3] / "data/raw/rc/wiki_tr_passages.jsonl"
@@ -506,6 +603,8 @@ TASKS: Dict[str, dict] = {
     "persona": {"specs": specs_persona, "prompt": prompt_persona, "parse": parse_persona, "out_tokens": 450},
     "unknown": {"specs": specs_unknown, "prompt": prompt_unknown, "parse": parse_qa_list, "out_tokens": 400},
     "tool_call": {"specs": specs_tool_call, "prompt": prompt_tool_call, "run": run_tool_call, "out_tokens": 250, "calls": 2},
+    "tool_call_synth": {"specs": specs_tool_call_synth, "prompt": prompt_tool_call_synth, "parse": parse_tool_call_synth,
+                        "out_tokens": 700, "json": True},
     "tr_rc": {"specs": specs_tr_rc, "prompt": prompt_tr_rc, "parse": parse_tr_rc, "out_tokens": 500, "json": True,
               "in_tokens": 700},
 }

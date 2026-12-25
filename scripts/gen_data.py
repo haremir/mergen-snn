@@ -31,7 +31,7 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 SEED = 20261209
-PILOT_N = {"textbook": 4, "cs_qa": 4, "code": 6, "smalltalk": 6, "persona": 6, "unknown": 3, "tool_call": 40, "tr_rc": 30}
+PILOT_N = {"textbook": 4, "cs_qa": 4, "code": 6, "smalltalk": 6, "persona": 6, "unknown": 3, "tool_call": 40, "tr_rc": 30, "tool_call_synth": 20}
 
 
 def done_ids(path: Path, model: str) -> set:
