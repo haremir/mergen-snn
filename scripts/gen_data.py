@@ -14,6 +14,7 @@ Bütçe (USD) zorunludur; dolunca durur. Başka model adı veya Çince taşıyan
 
 import argparse
 import json
+from collections import Counter
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -57,6 +58,7 @@ def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir:
     client = client or make_client(provider, model, spend, prices, max_tokens=cfg["out_tokens"] * 2)
     lock = threading.Lock()
     stats = {"ok": 0, "rejected": 0, "error": 0, "identity": 0}
+    reasons = Counter()
 
     def work(spec):
         if "run" in cfg:
@@ -81,8 +83,9 @@ def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir:
                     other.cancel()
                 stats["error"] += 1
                 break
-            except ValueError:
+            except ValueError as error:
                 stats["rejected"] += 1
+                reasons[str(error)[:60]] += 1
                 continue
             except RuntimeError as error:
                 print(f"  hata: {str(error)[:120]}")
@@ -93,6 +96,7 @@ def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir:
                     f.write(json.dumps({**row, "spec": spec_id(spec), "model": model, "license": client.license}, ensure_ascii=False) + "\n")
                 f.flush()
             stats["ok"] += 1
+    stats["reasons"] = reasons.most_common(5)
     return stats
 
 
@@ -170,6 +174,8 @@ def main(argv=None):
         stats = run_task(task, model, n, spend, prices, Path(args.out), args.workers, args.start, args.provider)
         print(f"  kabul {stats['ok']} | elenen {stats['rejected']} (kimlik {stats['identity']}) | hata {stats['error']} "
               f"| toplam harcama ${spend.usd:.4f}")
+        if stats.get("reasons"):
+            print("  eleme gerekçeleri: " + "; ".join(f"{r} x{n}" for r, n in stats["reasons"]))
         if spend.usd >= spend.budget_usd:
             print("Bütçe doldu, duruldu.")
             break
