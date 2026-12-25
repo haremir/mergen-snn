@@ -50,7 +50,8 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 | ytu-ce-cosmos/Cosmos-Turkish-Corpus-v1.0 | ~15B token Türkçe web; kart: URL tekilleştirmesi var, içerik tekilleştirmesi gerekebilir | CC BY 4.0 (kart teyit edildi) | 22,8 GB, 9,1M (alt küme akışla) | Aday |
 | google/xquad (`tr`) | Türkçe pasajlı soru-cevap | CC BY-SA 4.0 | 0,2 MB, 1.190 | **İndirildi, yalnız değerlendirme** (eğitime girmez) |
 | allenai/qasper | CS makaleleri üzerine soru-cevap | CC BY 4.0 | Yükleme betiği, boyut okunamadı | CS alan parçası için aday |
-| Üretim (izinli modeller, `scripts/gen_data.py`) | Türkçe pasajlı soru-cevap (Türkçe Vikipedi pasajı + çeldirici), araç çağırma (çalıştırılarak doğrulanan), sohbet | Model beyaz listesi | — | Yeni görevler gerekir; bütçe kullanıcıda |
+| Üretim (izinli modeller, `scripts/gen_data.py`) | Türkçe pasajlı soru-cevap (`tr_rc`, Türkçe Vikipedi pasajı + çeldirici), araç çağırma (`tool_call`, çalıştırılarak doğrulanan), sohbet | Model beyaz listesi; DeepSeek API şartları 4.2 | — | Görevler yazıldı (K42); DeepSeek ile pilot |
+| wikimedia/wikipedia `20231101.tr` pasajları | `tr_rc` üretiminin kaynak pasajları (`--fetch-passages`, giriş bölümleri, 400–1200 karakter; ön eğitim doğrulama ayrımındaki makaleler alınmaz) | CC BY-SA 4.0 | 3.000 pasaj, 1.706 makale | **İndirildi** (`data/raw/rc/wiki_tr_passages.jsonl`) |
 
 İndirilenler `data/raw/rc/<set>/` altında (git'e girmez), HF sürümü: squad_v2 3ffb306f, hotpot_qa 1908d6af, drop 95cda593, boolq 35b264d0, xquad 51adfef1.
 
@@ -94,8 +95,16 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 
 Kullanılmayan: `data/sft/train_stage9.jsonl` (8000 satır, 38 benzersiz).
 
-## LLM ile veri üretimi (OpenRouter)
-Kod: `scripts/gen_data.py`, `src/mergen/datagen/`. Lisans beyaz listesi, USD bütçe sınırı, kaldığı yerden devam; kod örnekleri testleriyle çalıştırılır, geçmeyen atılır.
+## LLM ile veri üretimi (OpenRouter veya doğrudan DeepSeek API)
+Kod: `scripts/gen_data.py`, `src/mergen/datagen/`. Lisans beyaz listesi, USD bütçe sınırı, kaldığı yerden devam; kod örnekleri testleriyle çalıştırılır, geçmeyen atılır. Her kayıt **kimlik süzgecinden** geçer: başka bir modelin adı (DeepSeek, OpenAI, GPT, Claude, Qwen, Gemini, Llama, Mistral…), "büyük dil modeliyim" kalıbı veya Çince karakter taşıyan çıktı atılır (K42).
+
+### Doğrudan DeepSeek API (2026-12-25, api-docs.deepseek.com ve cdn.deepseek.com/policies)
+- Model `deepseek-flash` → DeepSeek-V4.1-Flash-1214 ağırlıkları (HF kartı `license:mit`). `deepseek-v4-pro` beyaz listede değil (gerekmedi).
+- Açık Platform Hizmet Şartları (yayım 2026-04-22, yürürlük 2026-04-29) 4.2: çıktıların hakları kullanıcıya devredilir; girdiler ve çıktılar "training other models (such as model distillation)" için kullanılabilir. Çıktıya lisans geçmez, atıf şartı yok. Gemma'daki gibi "çıktıyla eğitilen model türevdir" maddesi **yok**.
+- Uyulacaklar: üretilen içerik yayımlanırsa yapay zeka üretimi olduğu belirtilir (8.1; veri seti yayımlanırsa kartına yazılır); "DeepSeek" adı/logosu izinsiz kullanılmaz (5.2): model ve veri DeepSeek adını taşımaz.
+- Gizlilik: Kullanım Şartları 4.3'e göre DeepSeek girdi/çıktıları anonimleştirerek hizmet geliştirmede kullanabilir. İstemlerimizde kişisel veri yok (Vikipedi pasajları ve kendi araç tanımlarımız).
+- Fiyat (USD / 1M token, yoğun saat; yoğun olmayan saatlerde yarısı): giriş önbellekte $0,006, önbellek dışı $0,30, çıkış $1,20. Yoğun saatler hafta içi 01–04 ve 06–10 UTC (TSİ 04–07 ve 09–13). Harcama sayacı güvenli tarafta kalmak için hep yoğun saat fiyatıyla hesaplar.
+- Düşünme modu kapalı (`thinking: disabled`); JSON çıktı (`response_format: json_object`). Hesap başına eşzamanlı istek sınırı 2.500; bakiye ve sınır aynı hesabın bütün anahtarlarında ortak.
 
 ### İzinli modeller (fiyatlar OpenRouter API'sinden 2026-12-09, USD / 1M token)
 | Model | Lisans | Giriş | Çıkış | Not |
@@ -126,6 +135,8 @@ Kullanılmayan: Gemma, Llama, GLM-5.3 (özel lisans), Nemotron, MiniMax, Qwen2.5
 | smalltalk | 1–3 turlu küçük sohbet (Mergen kimliği) | JSON, doğru dil |
 | persona | Rastgele persona kartıyla sohbet; kart sistem istemi olur | JSON, doğru dil |
 | unknown | Bilinemeyecek sorular + dürüst "bilemem" | JSON, doğru dil |
+| tool_call | Araç listesiyle kullanıcı isteği; senaryolar: tek çağrı %45, iki bağımsız çağrı %20, araç gerekmez %13, araç yok %12, eksik bilgi sor %10. 12 gerçek araç (`datagen/tools.py`: hesap makinesi, birim, tarih, metin, zamanlayıcı, benzetimli robot hareket/sensör) | Çağrılar şemaya göre doğrulanır ve gerçekten çalıştırılır; son cevap gerçek sonuçla ikinci çağrıda yazılır ve sonuçtaki sayıyı içermeli |
+| tr_rc | Türkçe Vikipedi pasajı üzerine 2–3 soru, açıklayıcı cevap; K41 biçiminde (Belge/Soru/Cevap, 2–4 çeldirici, %20 doğru belgesiz → "Belgelerde bu sorunun cevabı yok.") | Kanıt cümlesi ve kısa cevap pasajda harfi harfine geçmeli |
 
 ### Tahmini maliyet (2026-12-09, istem ~300 token)
 Plan: SFT ~95.000 örnek (~29M çıkış token), ön eğitim ders kitabı metni ~240M token.
@@ -144,6 +155,13 @@ $env:OPENROUTER_API_KEY = "..."
 .\.venv\Scripts\python.exe scripts\gen_data.py --pilot --models deepseek/deepseek-v4.1-flash-1017,qwen/qwen4-35b-a3b --budget 1
 ```
 Çıktılar `data/gen/*.jsonl`. Asıl üretim görev görev ve bütçeli: `--task persona --model ... --n 15000 --budget 3`.
+
+DeepSeek ile (anahtar gizli girişle, ekranda görünmez):
+```powershell
+$s = Read-Host "DeepSeek anahtarı" -AsSecureString; $env:DEEPSEEK_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s))
+.\.venv\Scripts\python.exe scripts\gen_data.py --fetch-passages 3000
+.\.venv\Scripts\python.exe scripts\gen_data.py --provider deepseek --model deepseek-flash --pilot --tasks tool_call,tr_rc --budget 0.5
+```
 
 ## Ücretsiz LLM katmanları
 Her sağlayıcıda **tek hesap**; çok hesapla kota aşmak koşullara aykırı (OpenRouter §7.3 açıkça yasaklıyor).

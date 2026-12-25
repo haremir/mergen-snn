@@ -1,6 +1,7 @@
-"""OpenRouter istemcisi: lisans beyaz listesi, bütçe sınırı ve maliyet takibi.
+"""Veri üretim istemcileri: lisans beyaz listesi, bütçe sınırı ve maliyet takibi.
 
-API anahtarı yalnız OPENROUTER_API_KEY ortam değişkeninden okunur; hiçbir yere yazılmaz.
+İki sağlayıcı: OpenRouter (OPENROUTER_API_KEY) ve doğrudan DeepSeek API (DEEPSEEK_API_KEY).
+Anahtarlar yalnız ortam değişkeninden okunur; hiçbir yere yazılmaz.
 """
 
 import json
@@ -35,6 +36,22 @@ ALLOWED_MODELS: Dict[str, str] = {
 }
 
 
+# Doğrudan DeepSeek API (api-docs.deepseek.com, 2026-12-25 okundu). Açık Platform Hizmet Şartları
+# (yürürlük 2026-04-29) 4.2: çıktıların hakları kullanıcıya devredilir ve "training other models
+# (such as model distillation)" için kullanılabilir; çıktıya lisans geçmez, atıf şartı yok.
+# Uyulacaklar: üretilen metin yayımlanırsa yapay zeka üretimi olduğu belirtilir (8.1), "DeepSeek"
+# adı ve logosu izinsiz kullanılmaz (5.2): model ve veri DeepSeek adını taşımaz.
+DEEPSEEK_API = "https://api.deepseek.com"
+DEEPSEEK_MODELS: Dict[str, str] = {
+    "deepseek-flash": "MIT (deepseek-ai/DeepSeek-V4.1-Flash-1214); DeepSeek API şartları 4.2 distilasyona izin verir",
+}
+# USD / 1M token, yoğun saat fiyatı (yoğun olmayan saatlerde yarısı). Bütçe güvenli tarafta kalsın
+# diye harcama her zaman yoğun saat fiyatıyla hesaplanır; gerçek fatura bunun altında kalır.
+DEEPSEEK_PRICES: Dict[str, Dict[str, float]] = {
+    "deepseek-flash": {"hit": 0.006, "miss": 0.3, "out": 1.2},
+}
+
+
 class BudgetExceeded(RuntimeError):
     pass
 
@@ -62,11 +79,12 @@ class Spend:
             raise BudgetExceeded(f"Bütçe doldu: ${self.usd:.4f} / ${self.budget_usd:.2f}")
 
 
-def check_model(model: str) -> str:
+def check_model(model: str, provider: str = "openrouter") -> str:
+    allowed = DEEPSEEK_MODELS if provider == "deepseek" else ALLOWED_MODELS
     base = model.split(":")[0]  # ":batch" gibi ekler aynı ağırlıklar
-    if base not in ALLOWED_MODELS:
-        raise ValueError(f"{model} lisans beyaz listesinde yok; çıktısı eğitimde kullanılamaz.")
-    return ALLOWED_MODELS[base]
+    if base not in allowed:
+        raise ValueError(f"{model} ({provider}) lisans beyaz listesinde yok; çıktısı eğitimde kullanılamaz.")
+    return allowed[base]
 
 
 def fetch_prices() -> Dict[str, Dict[str, float]]:
@@ -94,7 +112,7 @@ class OpenRouter:
             raise SystemExit("OPENROUTER_API_KEY ortam değişkeni yok.")
         self.headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json", "X-Title": "mergen-snn-datagen"}
 
-    def chat(self, messages: List[dict], retries: int = 4) -> str:
+    def chat(self, messages: List[dict], retries: int = 4, json_mode: bool = False) -> str:
         self.spend.check()
         body = {"model": self.model, "messages": messages, "temperature": self.temperature,
                 "max_tokens": self.max_tokens, "usage": {"include": True}}
@@ -119,3 +137,56 @@ class OpenRouter:
                     raise RuntimeError(f"OpenRouter isteği başarısız: {error}") from error
                 time.sleep(2 ** attempt)
         return ""
+
+
+class DeepSeek:
+    """Doğrudan DeepSeek API (OpenAI biçimi). Düşünme modu kapalı: akıl yürütme token'ları da
+    çıkış olarak ücretlenir ve üretim görevlerimizde gerekmiyor."""
+
+    def __init__(self, model: str, spend: Spend, temperature: float = 0.8, max_tokens: int = 1500, session=None):
+        self.license = check_model(model, "deepseek")
+        self.model = model
+        self.spend = spend
+        self.price = DEEPSEEK_PRICES[model]
+        self.temperature = temperature
+        self.max_tokens = max_tokens
+        self.session = session or requests.Session()
+        key = os.environ.get("DEEPSEEK_API_KEY")
+        if not key and session is None:
+            raise SystemExit("DEEPSEEK_API_KEY ortam değişkeni yok.")
+        self.headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+
+    def cost(self, usage: dict) -> float:
+        hit = int(usage.get("prompt_cache_hit_tokens", 0))
+        miss = int(usage.get("prompt_cache_miss_tokens", int(usage.get("prompt_tokens", 0)) - hit))
+        out = int(usage.get("completion_tokens", 0))
+        return (hit * self.price["hit"] + miss * self.price["miss"] + out * self.price["out"]) / 1e6
+
+    def chat(self, messages: List[dict], retries: int = 4, json_mode: bool = False) -> str:
+        self.spend.check()
+        body = {"model": self.model, "messages": messages, "temperature": self.temperature,
+                "max_tokens": self.max_tokens, "thinking": {"type": "disabled"}}
+        if json_mode:  # istemde "JSON" geçmesi gerekir; görev istemleri bunu sağlar
+            body["response_format"] = {"type": "json_object"}
+        for attempt in range(retries):
+            try:
+                r = self.session.post(f"{DEEPSEEK_API}/chat/completions", headers=self.headers,
+                                      data=json.dumps(body), timeout=180)
+                if r.status_code in (429, 500, 502, 503, 504):
+                    raise requests.HTTPError(f"HTTP {r.status_code}")
+                r.raise_for_status()
+                data = r.json()
+                usage = data.get("usage") or {}
+                self.spend.add(self.cost(usage), int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0)))
+                return data["choices"][0]["message"]["content"] or ""
+            except (requests.RequestException, KeyError, ValueError) as error:
+                if attempt == retries - 1:
+                    raise RuntimeError(f"DeepSeek isteği başarısız: {error}") from error
+                time.sleep(2 ** attempt)
+        return ""
+
+
+def make_client(provider: str, model: str, spend: Spend, prices: Optional[Dict] = None, max_tokens: int = 1500):
+    if provider == "deepseek":
+        return DeepSeek(model, spend, max_tokens=max_tokens)
+    return OpenRouter(model, spend, prices, max_tokens=max_tokens)

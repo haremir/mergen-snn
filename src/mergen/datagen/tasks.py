@@ -2,14 +2,22 @@
 
 Her görev deterministik bir "spec" listesi üretir (aynı spec iki kez üretilmez),
 spec'ten bir istem kurar ve model çıktısını standart kayıtlara çevirir.
-Standart kayıt: {"task", "lang", "system", "history": [[u, a]], "user", "assistant"}
-veya ön eğitim için {"task", "lang", "text"}.
+Standart kayıt: {"task", "lang", "system", "history": [[u, a]], "user", "assistant"},
+ön eğitim için {"task", "lang", "text"}, araç çağırma için {"task", "lang", "system", "tools", "messages"}.
+
+İki aşamalı görevler (araç çağırma) "run" ile tanımlanır: run(spec, chat) -> kayıtlar.
+Her kayıt kimlik süzgecinden geçer (identity_ok): başka bir modelin adını veya Çince metin
+taşıyan çıktı elenir; Mergen üretici modelin kimliğini veya üslup imzasını devralmamalı (K42).
 """
 
 import json
 import random
 import re
+from pathlib import Path
 from typing import Callable, Dict, List, Optional
+
+from mergen.data.reading_comprehension import NO_ANSWER_TR, NO_ORACLE_RATE, _cite, _mentions, render
+from mergen.datagen import tools as T
 
 TR_CHARS = re.compile(r"[çğıöşüÇĞİÖŞÜ]")
 DEFAULT_SYSTEM = "Sen Mergen'sin, yardımsever bir asistansın. Bilgisayar bilimi ve kodlama konularında uzmansın."
@@ -100,6 +108,17 @@ def extract_json(text: str):
             except json.JSONDecodeError:
                 continue
     raise ValueError("JSON bulunamadı")
+
+
+# Üretici modelin kendini veya başka modelleri anması, Çince sızıntı: örnek elenir.
+FOREIGN_IDENTITY = re.compile(
+    r"deep\s*seek|open\s*ai|chat\s*gpt|\bgpt-?\d|\bclaude\b|anthropic|\bqwen|alibaba|gemini|\bllama|mistral|"
+    r"large language model (?:trained|created|developed)|büyük (?:bir )?dil modeli(?:yim| olarak)|[\u3400-\u9fff]",
+    re.IGNORECASE)
+
+
+def identity_ok(record: dict) -> bool:
+    return not FOREIGN_IDENTITY.search(json.dumps(record, ensure_ascii=False))
 
 
 def lang_ok(text: str, lang: str) -> bool:
@@ -266,6 +285,187 @@ def prompt_unknown(spec) -> List[dict]:
         'Return only JSON: [{"user": "...", "assistant": "..."}, ...]')}]
 
 
+# ---- Araç çağırma (K42): çağrılar gerçekten çalıştırılır, son cevap gerçek sonuçla yazılır ----
+
+TOOL_SCENARIOS = [("single", 0.45), ("parallel", 0.2), ("none", 0.13), ("missing", 0.12), ("clarify", 0.1)]
+TOOL_SYSTEM = {"tr": "Sen Mergen'sin, yardımsever bir asistansın. Gerektiğinde aşağıdaki araçları çağırabilirsin.",
+               "en": "You are Mergen, a helpful assistant. You can call the tools below when needed."}
+
+
+def _pick(rng: random.Random, weighted) -> str:
+    r, acc = rng.random(), 0.0
+    for name, w in weighted:
+        acc += w
+        if r < acc:
+            return name
+    return weighted[-1][0]
+
+
+def specs_tool_call(n: int, seed: int) -> List[dict]:
+    rng = random.Random(seed)
+    names = sorted(T.SCHEMAS)
+    specs = []
+    for i in range(n):
+        tools = rng.sample(names, rng.randint(3, 6))
+        kind = _pick(rng, TOOL_SCENARIOS)
+        spec = {"task": "tool_call", "lang": rng.choice(["tr", "tr", "tr", "en", "en"]), "kind": kind, "tools": tools,
+                "focus": rng.sample(tools, 2 if kind == "parallel" else 1), "state": T.robot_state(rng), "i": i}
+        if kind == "missing":
+            spec["missing"] = rng.choice(T.MISSING_CAPABILITIES)
+        specs.append(spec)
+    return specs
+
+
+def tool_system(spec) -> str:
+    return TOOL_SYSTEM[spec["lang"]]
+
+
+def prompt_tool_call(spec) -> List[dict]:
+    tools = json.dumps(T.tool_specs(spec["tools"]), ensure_ascii=False)
+    lang = LANG_NAME[spec["lang"]]
+    focus = ", ".join(f"`{f}`" for f in spec["focus"])
+    ask = {
+        "single": f"The user's request needs exactly one call to {focus}. Fill every required argument with concrete values taken from the user's words.",
+        "parallel": f"The user's request needs one call to each of {focus} (independent calls, any order). Fill every required argument from the user's words.",
+        "none": "The user's message (small talk or a general question) needs no tool. Write Mergen's direct reply (1-3 sentences) in \"assistant\".",
+        "missing": f"The user asks for {spec.get('missing', '')}, which none of the tools can do. In \"assistant\", Mergen briefly says it cannot do that with its current tools and mentions what it can do instead.",
+        "clarify": f"The user wants something that needs {focus}, but leaves out a required value. In \"assistant\", Mergen asks one short question for the missing value.",
+    }[spec["kind"]]
+    calls = '"calls": [{"name": "...", "arguments": {...}}]' if spec["kind"] in ("single", "parallel") else '"calls": [], "assistant": "..."'
+    return [{"role": "user", "content": (
+        "You write training data for Mergen, a small offline assistant that can call tools.\n"
+        f"Available tools: {tools}\n\n"
+        f"Write one realistic user message in {lang}. {ask} "
+        "Vary the wording and the situation (home, school, a robot on a table, travel, cooking...). "
+        "Use numbers and dates naturally; dates in arguments use YYYY-MM-DD. "
+        f"Return only JSON: {{\"user\": \"...\", {calls}}}")}]
+
+
+def prompt_tool_answer(spec, user: str, calls: List[dict], results: List[dict]) -> List[dict]:
+    pairs = json.dumps([{"call": c, "result": r} for c, r in zip(calls, results)], ensure_ascii=False)
+    return [{"role": "user", "content": (
+        f"Mergen (a friendly assistant) called tools for this user message: {json.dumps(user, ensure_ascii=False)}\n"
+        f"Calls and their real results: {pairs}\n\n"
+        f"Write Mergen's final reply to the user in {LANG_NAME[spec['lang']]}, 1-3 sentences, using only these results "
+        "(state the numbers as they are). If a result has an error, explain it plainly and suggest what to do. "
+        'Return only JSON: {"assistant": "..."}')}]
+
+
+def _numbers_in(text: str) -> List[float]:
+    out = []
+    for m in re.findall(r"-?\d[\d.,]*", text):
+        m = m.rstrip(".,")
+        if "," in m and "." in m:  # 1.234,5 veya 1,234.5
+            m = m.replace(".", "").replace(",", ".") if m.rfind(",") > m.rfind(".") else m.replace(",", "")
+        elif "," in m:
+            m = m.replace(",", ".") if len(m.split(",")[-1]) != 3 else m.replace(",", "")
+        try:
+            out.append(float(m))
+        except ValueError:
+            pass
+    return out
+
+
+def answer_uses_results(answer: str, results: List[dict]) -> bool:
+    """Sayısal sonuç varsa cevapta en az biri (yuvarlanmış hâli dahil) geçmeli."""
+    wanted = [v for r in results for v in T.result_numbers(r)]
+    if not wanted:
+        return True
+    found = _numbers_in(answer)
+    return any(abs(f - w) <= max(0.011, abs(w) * 0.005) for w in wanted for f in found)
+
+
+def run_tool_call(spec, chat) -> List[dict]:
+    obj = extract_json(chat(prompt_tool_call(spec), json_mode=True))
+    user = str(obj.get("user", "")).strip()
+    if not user or not lang_ok(user, spec["lang"]):
+        raise ValueError("kullanıcı mesajı yok veya yanlış dil")
+    raw_calls = obj.get("calls") or []
+    base = {"task": "tool_call", "lang": spec["lang"], "system": tool_system(spec), "tools": T.tool_specs(spec["tools"]),
+            "kind": spec["kind"]}
+    if spec["kind"] in ("none", "missing", "clarify"):
+        answer = str(obj.get("assistant", "")).strip()
+        if raw_calls or not answer or not lang_ok(answer, spec["lang"]):
+            raise ValueError("araçsız cevap bozuk")
+        return [{**base, "messages": [{"role": "user", "content": user}, {"role": "assistant", "content": answer}]}]
+    try:
+        calls = [T.validate_call(c, spec["tools"]) for c in raw_calls]
+    except T.ToolError as error:
+        raise ValueError(str(error))
+    if sorted(c["name"] for c in calls) != sorted(spec["focus"]):
+        raise ValueError("istenen araçlar çağrılmadı")
+    results = [T.execute(c, spec["state"]) for c in calls]
+    answer = str(extract_json(chat(prompt_tool_answer(spec, user, calls, results), json_mode=True)).get("assistant", "")).strip()
+    if not answer or not lang_ok(answer, spec["lang"]) or not answer_uses_results(answer, results):
+        raise ValueError("son cevap sonuçları kullanmıyor")
+    messages = [{"role": "user", "content": user}, {"role": "assistant", "content": "", "tool_calls": calls}]
+    messages += [{"role": "tool", "name": c["name"], "content": json.dumps(r, ensure_ascii=False)} for c, r in zip(calls, results)]
+    messages.append({"role": "assistant", "content": answer})
+    return [{**base, "messages": messages}]
+
+
+# ---- Türkçe pasajlı soru-cevap (K41 biçimi, Türkçe etiketler) ----
+
+PASSAGES_TR = Path(__file__).resolve().parents[3] / "data/raw/rc/wiki_tr_passages.jsonl"
+
+
+def load_passages(path: Path = PASSAGES_TR) -> List[dict]:
+    if not path.exists():
+        raise SystemExit(f"{path} yok. Önce: python scripts/gen_data.py --fetch-passages 3000")
+    return [json.loads(line) for line in open(path, encoding="utf-8")]
+
+
+def specs_tr_rc(n: int, seed: int, passages: Optional[List[dict]] = None) -> List[dict]:
+    passages = passages if passages is not None else load_passages()
+    rng = random.Random(seed)
+    order = list(range(len(passages)))
+    rng.shuffle(order)
+    specs = []
+    for i in range(min(n, len(order))):
+        gold = passages[order[i]]
+        pool = [j for j in range(len(passages)) if passages[j]["title"] != gold["title"]]
+        k = rng.randint(2, 4)
+        specs.append({"task": "tr_rc", "lang": "tr", "gold": gold, "distractors": [passages[j] for j in rng.sample(pool, k)],
+                      "no_oracle": rng.random() < NO_ORACLE_RATE, "pos": rng.randint(0, k), "n_q": rng.choice([2, 3]), "i": i})
+    return specs
+
+
+def prompt_tr_rc(spec) -> List[dict]:
+    g = spec["gold"]
+    return [{"role": "user", "content": (
+        f"Aşağıdaki Türkçe Vikipedi pasajını oku.\n\nBaşlık: {g['title']}\n{g['text']}\n\n"
+        f"Bu pasaja dayanan {spec['n_q']} farklı soru yaz; cevabı yalnız bu pasajda olsun. Her soru için:\n"
+        "- \"question\": doğal bir Türkçe soru (pasajı görmemiş birinin soracağı gibi),\n"
+        "- \"answer\": Mergen adlı yardımsever asistanın 1-2 cümlelik, açıklayıcı ve doğal Türkçe cevabı; yalnız pasajdaki bilgiyi kullan,\n"
+        "- \"short_answer\": cevabın özü olan kısa ifade (pasajda aynen geçen birkaç kelime),\n"
+        "- \"evidence\": cevabı destekleyen, pasajdan harfi harfine kopyalanmış bir cümle veya cümle parçası.\n"
+        'Yalnız JSON döndür: {"qa": [{"question": "...", "answer": "...", "short_answer": "...", "evidence": "..."}]}')}]
+
+
+def _norm(text: str) -> str:
+    return " ".join(text.lower().split())
+
+
+def parse_tr_rc(spec, out: str) -> List[dict]:
+    gold, passage = spec["gold"], _norm(spec["gold"]["text"])
+    qas = []
+    for item in extract_json(out).get("qa", []):
+        q, a = str(item.get("question", "")).strip(), str(item.get("answer", "")).strip()
+        short, ev = str(item.get("short_answer", "")).strip(), str(item.get("evidence", "")).strip()
+        if q and a and short and len(ev) >= 15 and _norm(ev) in passage and _norm(short) in passage and lang_ok(a, "tr"):
+            qas.append((q, a, short))
+    if not qas:
+        raise ValueError("pasaja dayanan soru yok")
+    distractors = [(d["title"], d["text"]) for d in spec["distractors"]]
+    if spec["no_oracle"] and not any(_mentions(d[1], [s for _, _, s in qas]) for d in distractors):
+        text = render(distractors, [(q, NO_ANSWER_TR) for q, _, _ in qas], lang="tr")
+    else:
+        docs = distractors[:spec["pos"]] + [(gold["title"], gold["text"])] + distractors[spec["pos"]:]
+        cite = _cite([spec["pos"] + 1], "tr")
+        text = render(docs, [(q, f"{a} {cite}") for q, a, _ in qas], lang="tr")
+    return [{"task": "tr_rc", "lang": "tr", "text": text, "source": f"wikipedia-tr:{gold['title']}"}]
+
+
 TASKS: Dict[str, dict] = {
     "textbook": {"specs": specs_textbook, "prompt": prompt_textbook, "parse": parse_textbook, "out_tokens": 800},
     "cs_qa": {"specs": specs_cs_qa, "prompt": prompt_cs_qa, "parse": parse_qa_list, "out_tokens": 900},
@@ -273,6 +473,9 @@ TASKS: Dict[str, dict] = {
     "smalltalk": {"specs": specs_smalltalk, "prompt": prompt_smalltalk, "parse": parse_smalltalk, "out_tokens": 300},
     "persona": {"specs": specs_persona, "prompt": prompt_persona, "parse": parse_persona, "out_tokens": 450},
     "unknown": {"specs": specs_unknown, "prompt": prompt_unknown, "parse": parse_qa_list, "out_tokens": 400},
+    "tool_call": {"specs": specs_tool_call, "prompt": prompt_tool_call, "run": run_tool_call, "out_tokens": 250, "calls": 2},
+    "tr_rc": {"specs": specs_tr_rc, "prompt": prompt_tr_rc, "parse": parse_tr_rc, "out_tokens": 500, "json": True,
+              "in_tokens": 700},
 }
 
 

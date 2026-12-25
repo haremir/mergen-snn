@@ -1,12 +1,15 @@
-"""OpenRouter ile eğitim verisi üretir (lisansı serbest açık modellerle).
+"""Lisansı serbest açık modellerle eğitim verisi üretir (OpenRouter veya doğrudan DeepSeek API).
 
-Anahtar: OPENROUTER_API_KEY ortam değişkeni. Bütçe (USD) zorunludur; dolunca durur.
+Anahtar: OPENROUTER_API_KEY veya (--provider deepseek) DEEPSEEK_API_KEY ortam değişkeni.
+Bütçe (USD) zorunludur; dolunca durur. Başka model adı veya Çince taşıyan çıktı elenir.
 Çıktı: data/gen/<görev>.jsonl (kaldığı yerden devam eder, aynı spec iki kez üretilmez).
 
 Örnekler:
     python scripts/gen_data.py --list
     python scripts/gen_data.py --task code --model deepseek/deepseek-v4.1-flash-1017 --n 20 --budget 0.5 --dry-run
     python scripts/gen_data.py --pilot --models deepseek/deepseek-v4.1-flash-1017,qwen/qwen4-35b-a3b --budget 2
+    python scripts/gen_data.py --fetch-passages 3000          # tr_rc için Türkçe Vikipedi pasajları
+    python scripts/gen_data.py --provider deepseek --model deepseek-flash --pilot --tasks tool_call,tr_rc --budget 1
 """
 
 import argparse
@@ -20,14 +23,15 @@ repo_root = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(repo_root / "src"))
 sys.path.insert(0, str(repo_root / "scripts"))
 
-from mergen.datagen.client import ALLOWED_MODELS, BudgetExceeded, OpenRouter, Spend, check_model, fetch_prices
-from mergen.datagen.tasks import TASKS, spec_id
+from mergen.datagen.client import (ALLOWED_MODELS, DEEPSEEK_MODELS, DEEPSEEK_PRICES, BudgetExceeded, Spend,
+                                   check_model, fetch_prices, make_client)
+from mergen.datagen.tasks import TASKS, identity_ok, spec_id
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
 SEED = 20261209
-PILOT_N = {"textbook": 4, "cs_qa": 4, "code": 6, "smalltalk": 6, "persona": 6, "unknown": 3}
+PILOT_N = {"textbook": 4, "cs_qa": 4, "code": 6, "smalltalk": 6, "persona": 6, "unknown": 3, "tool_call": 40, "tr_rc": 30}
 
 
 def done_ids(path: Path, model: str) -> set:
@@ -41,7 +45,8 @@ def done_ids(path: Path, model: str) -> set:
     return ids
 
 
-def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir: Path, workers: int, start: int = 0) -> dict:
+def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir: Path, workers: int, start: int = 0,
+             provider: str = "openrouter", client=None) -> dict:
     from eval_model import run_tests  # kod görevleri çalıştırılarak doğrulanır
 
     cfg = TASKS[task]
@@ -49,14 +54,22 @@ def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir:
     path.parent.mkdir(parents=True, exist_ok=True)
     seen = done_ids(path, model)
     specs = [s for s in cfg["specs"](start + n, SEED)[start:] if spec_id(s) not in seen]
-    client = OpenRouter(model, spend, prices, max_tokens=cfg["out_tokens"] * 2)
+    client = client or make_client(provider, model, spend, prices, max_tokens=cfg["out_tokens"] * 2)
     lock = threading.Lock()
-    stats = {"ok": 0, "rejected": 0, "error": 0}
+    stats = {"ok": 0, "rejected": 0, "error": 0, "identity": 0}
 
     def work(spec):
-        out = client.chat(cfg["prompt"](spec))
-        kwargs = {"run_tests": run_tests} if task == "code" else {}
-        return spec, cfg["parse"](spec, out, **kwargs)
+        if "run" in cfg:
+            rows = cfg["run"](spec, client.chat)
+        else:
+            out = client.chat(cfg["prompt"](spec), json_mode=cfg.get("json", False))
+            kwargs = {"run_tests": run_tests} if task == "code" else {}
+            rows = cfg["parse"](spec, out, **kwargs)
+        kept = [r for r in rows if identity_ok(r)]
+        if not kept:
+            stats["identity"] += 1
+            raise ValueError("kimlik süzgeci")
+        return spec, kept
 
     with ThreadPoolExecutor(max_workers=workers) as pool, open(path, "a", encoding="utf-8") as f:
         futures = [pool.submit(work, s) for s in specs]
@@ -84,16 +97,20 @@ def run_task(task: str, model: str, n: int, spend: Spend, prices: dict, out_dir:
 
 
 def estimate(task: str, model: str, n: int, prices: dict) -> float:
+    """Kaba tahmin: istem ~300 token (görev başka söylemiyorsa), çağrı sayısı görevden."""
     price = prices.get(model)
     if not price:
         return float("nan")
-    out_tokens = TASKS[task]["out_tokens"]
-    return n * (300 * price["in"] + out_tokens * price["out"]) / 1e6  # istem ~300 token varsayımı
+    cfg = TASKS[task]
+    return n * cfg.get("calls", 1) * (cfg.get("in_tokens", 300) * price["in"] + cfg["out_tokens"] * price["out"]) / 1e6
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--list", action="store_true", help="İzinli modelleri ve fiyatlarını göster")
+    parser.add_argument("--provider", choices=["openrouter", "deepseek"], default="openrouter")
+    parser.add_argument("--tasks", help="--pilot için görevler (virgülle); verilmezse hepsi")
+    parser.add_argument("--fetch-passages", type=int, metavar="N", help="tr_rc için N Türkçe Vikipedi pasajı indir")
     parser.add_argument("--task", choices=sorted(TASKS))
     parser.add_argument("--model")
     parser.add_argument("--models", help="--pilot için virgülle ayrılmış modeller")
@@ -106,8 +123,20 @@ def main(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="İstek atmadan ilk istemi ve tahmini maliyeti göster")
     args = parser.parse_args(argv)
 
-    prices = fetch_prices()
+    if args.fetch_passages:
+        from mergen.datagen.passages import fetch_wiki_passages
+        from mergen.datagen.tasks import PASSAGES_TR
+        print(f"{fetch_wiki_passages(args.fetch_passages, PASSAGES_TR)} pasaj -> {PASSAGES_TR}")
+        return
+
+    if args.provider == "deepseek":
+        prices = {m: {"in": p["miss"], "out": p["out"]} for m, p in DEEPSEEK_PRICES.items()}
+    else:
+        prices = fetch_prices()
     if args.list:
+        for model, license_ in DEEPSEEK_MODELS.items():
+            p = DEEPSEEK_PRICES[model]
+            print(f"[deepseek] {model:34s} giriş ${p['miss']:.3f} / çıkış ${p['out']:.3f} (1M token, yoğun saat) | {license_}")
         for model, license_ in ALLOWED_MODELS.items():
             p = prices.get(model)
             price = f"giriş ${p['in']:.3f} / çıkış ${p['out']:.3f} (1M token)" if p else "fiyat yok"
@@ -115,13 +144,15 @@ def main(argv=None):
         return
 
     if args.pilot:
-        jobs = [(t, m.strip(), n) for m in (args.models or "").split(",") if m.strip() for t, n in PILOT_N.items()]
+        models = args.models or args.model or ""
+        wanted = [t.strip() for t in args.tasks.split(",")] if args.tasks else list(PILOT_N)
+        jobs = [(t, m.strip(), PILOT_N[t]) for m in models.split(",") if m.strip() for t in wanted]
     else:
         if not (args.task and args.model):
             parser.error("--task ve --model gerekli (veya --pilot / --list)")
         jobs = [(args.task, args.model, args.n)]
     for _, model, _ in jobs:
-        check_model(model)
+        check_model(model, args.provider)
 
     total = sum(estimate(t, m, n, prices) for t, m, n in jobs)
     print(f"Tahmini maliyet: ${total:.4f} ({len(jobs)} iş)")
@@ -136,8 +167,9 @@ def main(argv=None):
     spend = Spend(budget_usd=args.budget)
     for task, model, n in jobs:
         print(f"[{task}] {model} n={n} ...", flush=True)
-        stats = run_task(task, model, n, spend, prices, Path(args.out), args.workers, args.start)
-        print(f"  kabul {stats['ok']} | elenen {stats['rejected']} | hata {stats['error']} | toplam harcama ${spend.usd:.4f}")
+        stats = run_task(task, model, n, spend, prices, Path(args.out), args.workers, args.start, args.provider)
+        print(f"  kabul {stats['ok']} | elenen {stats['rejected']} (kimlik {stats['identity']}) | hata {stats['error']} "
+              f"| toplam harcama ${spend.usd:.4f}")
         if spend.usd >= spend.budget_usd:
             print("Bütçe doldu, duruldu.")
             break

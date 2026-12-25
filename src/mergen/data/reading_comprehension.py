@@ -6,7 +6,8 @@ NO_ORACLE_RATE kadarında doğru belge çıkarılır ve cevap NO_ANSWER olur: mo
 ağırlıklarından uydurmak yerine bağlamda olmadığını söylemeyi öğrenir (K38).
 
 Kaynaklar (`data/raw/rc/`, lisanslar docs/VERI.md): SQuAD v2, HotpotQA (distractor),
-DROP, BoolQ. Biçim İngilizce; Türkçe pasajlı soru-cevap üretimle gelecek.
+DROP, BoolQ. Biçim İngilizce; Türkçe pasajlı soru-cevap üretimle gelir (`datagen/tasks.py`
+`tr_rc`) ve aynı biçimi Türkçe etiketlerle kullanır (Belge / Soru / Cevap).
 
     Document 1: <başlık>
     <metin>
@@ -21,6 +22,9 @@ import random
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 NO_ANSWER = "The documents do not contain the answer."
+NO_ANSWER_TR = "Belgelerde bu sorunun cevabı yok."
+LABELS = {"en": ("Document", "Documents", "and", "Question", "Answer"),
+          "tr": ("Belge", "Belge", "ve", "Soru", "Cevap")}
 NO_ORACLE_RATE = 0.2
 DISTRACTORS = (2, 4)          # tek pasajlı setlerde çeldirici sayısı aralığı
 HOTPOT_DISTRACTORS = 4        # HotpotQA'nın 8 çeldiricisinden alınan en çok sayı
@@ -30,19 +34,21 @@ Passage = Tuple[str, str]               # (başlık, metin); başlık boş olabi
 QA = Tuple[str, Optional[str]]          # (soru, cevap); cevap None = belgede yok
 
 
-def _cite(nums: Sequence[int]) -> str:
+def _cite(nums: Sequence[int], lang: str = "en") -> str:
+    one, many, conj = LABELS[lang][:3]
     nums = sorted(nums)
     if len(nums) == 1:
-        return f"(Document {nums[0]})"
-    return f"(Documents {', '.join(map(str, nums[:-1]))} and {nums[-1]})"
+        return f"({one} {nums[0]})"
+    return f"({many} {', '.join(map(str, nums[:-1]))} {conj} {nums[-1]})"
 
 
-def render(passages: Sequence[Passage], qas: Sequence[Tuple[str, str]]) -> str:
+def render(passages: Sequence[Passage], qas: Sequence[Tuple[str, str]], lang: str = "en") -> str:
+    doc, _, _, question, answer = LABELS[lang]
     docs = []
     for i, (title, text) in enumerate(passages, 1):
-        head = f"Document {i}: {title}" if title else f"Document {i}:"
+        head = f"{doc} {i}: {title}" if title else f"{doc} {i}:"
         docs.append(f"{head}\n{text.strip()}")
-    turns = [f"Question: {q.strip()}\nAnswer: {a}" for q, a in qas]
+    turns = [f"{question}: {q.strip()}\n{answer}: {a}" for q, a in qas]
     return "\n\n".join(docs) + "\n\n" + "\n\n".join(turns)
 
 
