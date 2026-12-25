@@ -54,6 +54,11 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 
 İndirilenler `data/raw/rc/<set>/` altında (git'e girmez), HF sürümü: squad_v2 3ffb306f, hotpot_qa 1908d6af, drop 95cda593, boolq 35b264d0, xquad 51adfef1.
 
+**Okuma-anlama ön eğitim metni (K41):** `rc_squad`, `rc_hotpot`, `rc_drop`, `rc_boolq` kaynakları `data/raw/rc/` altındaki eğitim dosyalarını RAFT biçimine çevirir (doğru belge + çeldiriciler, belge numaralı cevap, %20'sinde doğru belge yok → "The documents do not contain the answer."). Ölçülen boyut: 125k örnek, ~425M karakter (≈ ~100M token, tahmin).
+```powershell
+.\.venv\Scripts\python.exe scripts\build_pretrain_v4.py --sources rc_squad,rc_hotpot,rc_drop,rc_boolq
+```
+
 ### Alınmayanlar (2026-12-24 taraması)
 - mandarjoshi/trivia_qa: lisans "unknown". stanfordnlp/coqa: "other", parçaları ticari olmayan lisanslı.
 - HuggingFaceTB/smoltalk: ana bileşeni Llama-3.1-405B-Instruct ile üretilmiş.

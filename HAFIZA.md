@@ -163,6 +163,7 @@ Durum: **Geçerli**, **Yerini aldı** (yerine geçen kararla), **Kapandı**.
 | K38 | 2026-12-23 | Yön önerisi (kullanıcı): bilgi modelin ağırlıklarında değil dış bellekte (RAG/vektör DB) durur; SNN model konuşma ve okuduğunu anlama becerisine odaklanır, getirilen bilgiyi tekrarlamak yerine üzerine konuşur. Alan değişimi DB değişimiyle (CS → tıp → hukuk). Klasik LLM kopyası değil, SNN'e özgü olmalı | Küçük model + geniş dış bellek literatürde destekli (RETRO: 7,5B + 2T token'lık DB, 25 kat büyük modellerle kıyaslanabilir; RAFT: çeldirici belgelerle eğitim modeli "papağanlık" yerine akıl yürütmeye iter). Model yine de dil ve okuma-anlama için yeterli kapasite ister; bu yüzden K30 kalite farkı hâlâ çözülmeli. CAG (tüm bilgiyi KV cache'e önceden yükleme) Pi 3'ün belleği ve bağlamı için uygun değil (tahmin, ölçülmedi). | **Önerildi**, araştırılıyor; ayrıntı 11. bölüm |
 | K39 | 2026-12-23 | Mevcut modellerle RAG denemesi yapılmaz; yeni veriyle yeni model eğitilir (kullanıcı kararı). Yapı: **saf taban model** (~50–100M, gerekirse 150M; dil, sohbet, okuduğunu anlama, akıl yürütme, araç çağırma) + **takılabilir alan parçası** (kullanıcı: "%90 beceri, %10 alan", oranlar farazi) + alan veritabanı. Alan değişiminde taban dondurulur, yalnız alan parçası eğitilir ve DB değişir | Kullanıcı: eldeki 17M modellerle bu mantıkta ilerlenemez. Alan parçası için literatürdeki karşılık adaptör/LoRA: taban değişmediği için eski beceri unutulmaz ("felaket unutma" yok), alan değişimi birkaç MB'lık dosya. Taban eğitiminde bağlamdaki metni kullanmayı öğretmek için: ilgili belgeleri aynı bağlama dizmek (In-Context Pretraining, Shi vd. ICLR 2024: okuma-anlamada +%15, RAG'de +%9) ve pasaj + çeldirici biçimli soru-cevap (RAFT). Önce K30 kalite farkı (K37) çözülür; tarif büyük koşudan önce küçük ölçekte denenir (öneri). | **Geçerli** (yön); veri planı hazırlanacak |
 | K40 | 2026-12-24 | Taban model (K39) verisi: v4 kaynakları yeniden karıştırılır, üstüne pasajlı okuma-anlama (SQuAD v2, HotpotQA, DROP, BoolQ, NarrativeQA; RAFT biçimi), Cosmopedia, isteğe bağlı Cosmos TR, In-Context Pretraining düzeninde Vikipedi, üretimle Türkçe pasajlı soru-cevap ve araç çağırma. Aday tablo ve önerilen oranlar `docs/VERI.md` | K38/K39: model bilgiyi değil, bağlamdaki metni kullanmayı öğrenmeli; açık okuma-anlama setleri hazır ve lisansı serbest, araç çağırma setlerinin kartları üretici modeli söylemediği için kendi üretimimiz gerekiyor. K28'in yerini alır (kullanıcı: yeni mimari kararıyla K28 zaten geçersiz). | **Geçerli** (yön ve kaynaklar; kullanıcı: lisans temel gayeye engel olmamalı). Oranlar öneri |
+| K41 | 2026-12-25 | Okuma-anlama verisi RAFT biçiminde: doğru belge + 2–4 çeldirici (HotpotQA'da kendi çeldiricilerinden en çok 4) karışık sırada; cevap dayandığı belgenin numarasını verir; örneklerin %20'sinde doğru belge çıkarılır ve cevap "The documents do not contain the answer." olur (çeldiricilerde cevap geçiyorsa o örnekte çıkarılmaz). Aynı pasajın soruları tek örnekte. Kod: `src/mergen/data/reading_comprehension.py`, kaynaklar `rc_*` (`pretrain_v4.py`) | RAFT'ta doğru belge çıkarıldığında model yine de cevabı verir (bilgiyi ezberler); bizde bilgi dış bellekte (K38), bu yüzden model bağlamda olmayanı uydurmak yerine "yok" demeli. Belge numarası atfı cevabı bağlama bağlar ve doğrulanabilir kılar. | **Geçerli** |
 
 ---
 
@@ -313,6 +314,16 @@ Aktiflik hedefinin kökeni (kullanıcı, 2026-12-24): eski modellerde eğitimin 
 
 ---
 
+### 6.11 Kalan farkın kaynağı: spike yerleri (2026-12-25, koşuyor)
+a6 düzenine (β=0, çıkış ve Q/K float, hedef %15; val 5,917) birer spike yeri daha float eklenir; hangisi farkı en çok kapatırsa kalan fark oradan gelir. Bu bir teşhis: amaç yerleri float bırakmak değil, pahalı yeri bulup orada spike biçimini iyileştirmek. 4 koşu paralel, 3'er iş parçacığı.
+
+| Koşu | Float eklenen yer |
+|---|---|
+| a11_a6_densev | W_v girişi |
+| a12_a6_denseattnout | W_o girişi |
+| a13_a6_denseffnin | W_1/W_2 girişi |
+| a14_a6_denseffnmid | W_3 girişi |
+
 ## 7. Veri ve tokenizer geçmişi
 
 | Sürüm | Tarih | İçerik | Boyut | Kullanan |
@@ -460,3 +471,5 @@ Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyl
 **2026-12-24 (öğlen)** — Kullanıcı: CPU koşularına devam, aktiflik hedefinin kökeni (eski modellerde eğitim başında ~%1 aktiflik, nöronlar ölüyordu) ve taban model için veri toplama isteği. `membrane_reset` (yumuşak sıfırlama, gradyansız sıralı geçiş + paralel zar; 16,6 → 2,8 sn/adım) ve `membrane_learnable` (öğrenilen β) eklendi; testler 77/77. a8 (sıfırlamalı), a9 (öğrenilir β), a10 (hedef %25) 12:32'de paralel başladı (6.10). Veri: aday kaynakların lisansları HF kartlarından okundu, taslak bileşim `docs/VERI.md`'ye yazıldı (K40); araç çağırma setleri üretici modeli belirsiz olduğu için alınmadı, Cosmos TR kartı teyit edildi (CC BY 4.0). İndirme ve oranlar kullanıcı onayı bekliyor.
 
 **2026-12-24 (akşam)** — a8–a10 bitti (6.10): sıfırlamalı zar 6,018, öğrenilen β 6,181 (β 0,5 → 0,35–0,49), hedef %25 5,890; a6 (5,917, %17) en iyi denge olarak kalıyor. K28 "Yerini aldı" (K39/K40; kullanıcı: yeni mimari kararıyla zaten geçersiz), mimari hedef 1. bölüme yazıldı. Okuma-anlama setleri indirildi (`data/raw/rc/`, ~375 MB; NarrativeQA gerçekte 3,2 GB olduğu için alınmadı). Kullanıcı disk temizliği istedi (yalnız Bannerlord, Battlefront II, Isonzo kalsın); döküm çıkarıldı, silme onay bekliyor.
+
+**2026-12-25** — Kullanıcı onayıyla: 11 commit push edildi; disk temizliği tamamlandı (boş alan 70 → 114 GB; ara checkpoint'ler, v4 karışım kopyaları, HF önbelleği, Temp, Masaüstündeki mergenX, mergenX_demo, social-media-ads-phishing; bölüm 9). Kalan farkın kaynağı için a11–a14 başladı (6.11). Okuma-anlama verisi RAFT biçimine çevrildi (K41): `rc_squad` 19k örnek, `rc_hotpot` 90k, `rc_drop` 5,6k, `rc_boolq` 9,4k; toplam ~425M karakter ≈ ~100M token (tahmin, tokenize edilmedi). Hedef payın (%10 ≈ 200M) yarısı; farklı tohumla ikinci geçiş veya ek set gerekebilir. Testler 83/83.

@@ -4,6 +4,9 @@ Her kaynak kendi ikili dosyasına (uint16) yazılır ve kaldığı yerden devam 
 parquet dosyaları HfFileSystem ile yalnız gereken sütunlar okunarak akıtılır, durum
 her satır grubundan sonra kaydedilir. Sonra `mix` adımı kaynakları blok blok karıştırıp
 tek eğitim dosyası ve kaynak başına doğrulama dosyaları üretir.
+
+Taban model (K40) için eklenen `rc_*` kaynakları yerel okuma-anlama setlerini
+(`data/raw/rc/`) RAFT biçimli metne çevirir (bkz. `reading_comprehension.py`).
 """
 
 from __future__ import annotations
@@ -18,6 +21,8 @@ from pathlib import Path
 from typing import Callable, Iterator, Optional
 
 import numpy as np
+
+from mergen.data.reading_comprehension import build_texts
 
 EOT = "<endoftext>"
 VAL_PER_MILLE = 5          # belgelerin %0,5'i doğrulamaya
@@ -116,7 +121,8 @@ class Source:
     columns: Optional[list] = None
     row_fn: Callable[[dict], Optional[str]] = row_text
     shuffle_files: bool = True
-    kind: str = "parquet"         # parquet | local
+    kind: str = "parquet"         # parquet | local | rc (yerel parquet, satır grubu birlikte işlenir)
+    unit_fn: Optional[Callable[[list, str], list]] = None   # rc: (satırlar, tohum) -> metinler
 
 
 SOURCES = {s.name: s for s in [
@@ -131,11 +137,22 @@ SOURCES = {s.name: s for s in [
     Source("arxiv_cs", 100_000_000, "CC0 (arXiv üst verisi)", "gfissore/arxiv-abstracts-2021", [""],
            ["title", "abstract", "categories"], row_arxiv, shuffle_files=False),
     Source("local_cs", 50_000_000, "Kaynak bazında DATA_SOURCES.md", kind="local"),
+    # Okuma-anlama (K40). Kotalar üst sınır; setler kotadan önce biter.
+    Source("rc_squad", 200_000_000, "CC BY-SA 4.0", "data/raw/rc/squad_v2", kind="rc",
+           unit_fn=lambda rows, seed: build_texts("squad", rows, seed)),
+    Source("rc_hotpot", 200_000_000, "CC BY-SA 4.0", "data/raw/rc/hotpot_qa/distractor", kind="rc",
+           unit_fn=lambda rows, seed: build_texts("hotpot", rows, seed)),
+    Source("rc_drop", 100_000_000, "CC BY-SA 4.0", "data/raw/rc/drop", kind="rc",
+           unit_fn=lambda rows, seed: build_texts("drop", rows, seed)),
+    Source("rc_boolq", 50_000_000, "CC BY-SA 3.0", "data/raw/rc/boolq", kind="rc",
+           unit_fn=lambda rows, seed: build_texts("boolq", rows, seed)),
 ]}
 
 
 def list_files(src: Source, api=None) -> list[str]:
     """Kaynağın parquet/jsonl dosyaları; önek sırası korunur, içleri sabit tohumla karıştırılır."""
+    if src.kind == "rc":
+        return sorted(str(p) for p in Path(src.repo).rglob("*.parquet") if "validation" not in p.name)
     if src.kind == "local":
         root = Path("data/raw/cs_corpus")
         return sorted(str(p) for p in root.rglob("*")
@@ -156,6 +173,12 @@ def list_files(src: Source, api=None) -> list[str]:
 
 def iter_units(src: Source, path: str, start_unit: int, fs=None) -> Iterator[tuple[int, list[str]]]:
     """Dosyayı birimler hâlinde (parquet satır grubu / 2.000 satır) okuyup metin listeleri verir."""
+    if src.kind == "rc":
+        import pyarrow.parquet as pq
+        pf = pq.ParquetFile(path)
+        for g in range(start_unit, pf.num_row_groups):
+            yield g, src.unit_fn(pf.read_row_group(g).to_pylist(), f"{src.name}:{Path(path).name}:{g}")
+        return
     if src.kind == "local":
         if start_unit == 0:
             t = Path(path).read_text(encoding="utf-8", errors="ignore")
@@ -248,7 +271,7 @@ def collect(src: Source, out_dir: Path, tokenizer, scale: float = 1.0, log=print
         return w.state
     eot = tokenizer.token_to_id(EOT)
     files = files if files is not None else list_files(src)
-    if fs is None and src.kind != "local":
+    if fs is None and src.kind == "parquet":
         from huggingface_hub import HfFileSystem
         fs = HfFileSystem()
     for fi in range(w.state["file_idx"], len(files)):
@@ -304,7 +327,8 @@ def mix(out_dir: Path, train_out: Path, val_out: Path, seed: int = 20261215, log
 
 
 VAL_DOMAINS = {"tr": ["fineweb2_tr", "wiki_tr"], "en": ["fineweb_edu", "wiki_en", "arxiv_cs"],
-               "code": ["code"], "qa": ["stackexchange"]}
+               "code": ["code"], "qa": ["stackexchange"],
+               "rc": ["rc_squad", "rc_hotpot", "rc_drop", "rc_boolq"]}
 
 
 def build_domain_val(out_dir: Path, dest: Path, cap: int = 1_000_000) -> dict:
