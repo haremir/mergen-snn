@@ -111,6 +111,20 @@ def row_arxiv(row: dict) -> Optional[str]:
     return f"{' '.join((row.get('title') or '').split())}\n\n{abstract}" if len(abstract) >= 200 else None
 
 
+COSMO_QUOTAS = {"stanford": 60_000_000, "auto_math_text": 40_000_000, "stories": 50_000_000,
+                "wikihow": 25_000_000, "openstax": 15_000_000, "khanacademy": 10_000_000}
+
+
+def row_gen(row: dict) -> Optional[str]:
+    """Üretim kaydı → metin: hazır metin (tr_rc) veya araç diyaloğu (chat_format biçimi)."""
+    if row.get("text"):
+        return row["text"]
+    if row.get("messages"):
+        from mergen.data.chat_format import render_tool_dialogue
+        return render_tool_dialogue(row.get("system", ""), row.get("tools") or [], row["messages"])
+    return None
+
+
 @dataclass
 class Source:
     name: str
@@ -121,7 +135,7 @@ class Source:
     columns: Optional[list] = None
     row_fn: Callable[[dict], Optional[str]] = row_text
     shuffle_files: bool = True
-    kind: str = "parquet"         # parquet | local | rc (yerel parquet, satır grubu birlikte işlenir)
+    kind: str = "parquet"         # parquet | local | rc (yerel parquet) | ordered (sıralı jsonl, ICP) | gen (data/gen)
     unit_fn: Optional[Callable[[list, str], list]] = None   # rc: (satırlar, tohum) -> metinler
 
 
@@ -146,13 +160,39 @@ SOURCES = {s.name: s for s in [
            unit_fn=lambda rows, seed: build_texts("drop", rows, seed)),
     Source("rc_boolq", 50_000_000, "CC BY-SA 3.0", "data/raw/rc/boolq", kind="rc",
            unit_fn=lambda rows, seed: build_texts("boolq", rows, seed)),
+    # Cosmopedia (K40): Mixtral-8x7B-Instruct-v0.1 (Apache-2.0) ile üretilmiş ders kitabı/öykü; alt küme başına kota.
+    # web_samples_v1/v2 (71 GB) alınmaz: konu dağılımı web'e benzer, FineWeb-Edu zaten var.
+    *[Source(f"cosmo_{sub}", quota, "Apache-2.0 (Mixtral-8x7B-Instruct-v0.1 üretimi)", "HuggingFaceTB/cosmopedia",
+             [f"data/{sub}/"], ["text"]) for sub, quota in COSMO_QUOTAS.items()],
+    # ICP sıralı Vikipedi (K40, `icp.py`; önce build_pretrain_v4.py --prepare-icp).
+    Source("wiki_icp_en", 150_000_000, "CC BY-SA 4.0", "data/raw/wiki_icp/en.ordered.jsonl", kind="ordered", row_fn=row_wiki),
+    Source("wiki_icp_tr", 50_000_000, "CC BY-SA 4.0", "data/raw/wiki_icp/tr.ordered.jsonl", kind="ordered", row_fn=row_wiki),
+    # DeepSeek üretimi (K42, K43): Türkçe pasajlı soru-cevap ve araç çağırma.
+    Source("gen_tr_rc", 10_000_000, "DeepSeek API şartları 4.2 + CC BY-SA 4.0 (Vikipedi pasajı)", kind="gen",
+           prefixes=["data/gen/tr_rc.jsonl"], row_fn=row_gen),
+    Source("gen_tools", 10_000_000, "DeepSeek API şartları 4.2 (deepseek-flash, MIT)", kind="gen",
+           prefixes=["data/gen/tool_call.jsonl", "data/gen/tool_call_synth.jsonl"], row_fn=row_gen),
 ]}
+
+# Taban model karışımı (K40 önerisi; token). Kaynak bulunduğu klasörden okunur; "repeat" > 1 küçük
+# kaynakları tekrar eder. Kaynakta yeterli token yoksa olan kadarı alınır.
+BASE_DIRS = ["data/processed/base", "data/processed/rc", "data/processed/v4"]
+BASE_MIX = {
+    "fineweb_edu": 520_000_000, "fineweb2_tr": 400_000_000, "code": 300_000_000,
+    **{f"cosmo_{s}": q for s, q in COSMO_QUOTAS.items()},
+    "wiki_icp_en": 150_000_000, "wiki_icp_tr": 50_000_000,
+    "rc_squad": None, "rc_hotpot": None, "rc_drop": None, "rc_boolq": None,   # None = hepsi
+    "stackexchange": 140_000_000, "arxiv_cs": 40_000_000, "local_cs": 20_000_000,
+}
+BASE_REPEAT = {"gen_tr_rc": 2, "gen_tools": 3}
 
 
 def list_files(src: Source, api=None) -> list[str]:
     """Kaynağın parquet/jsonl dosyaları; önek sırası korunur, içleri sabit tohumla karıştırılır."""
     if src.kind == "rc":
         return sorted(str(p) for p in Path(src.repo).rglob("*.parquet") if "validation" not in p.name)
+    if src.kind in ("ordered", "gen"):
+        return [p for p in src.prefixes if Path(p).exists()] if src.kind == "gen" else [src.repo]
     if src.kind == "local":
         root = Path("data/raw/cs_corpus")
         return sorted(str(p) for p in root.rglob("*")
@@ -178,6 +218,12 @@ def iter_units(src: Source, path: str, start_unit: int, fs=None) -> Iterator[tup
         pf = pq.ParquetFile(path)
         for g in range(start_unit, pf.num_row_groups):
             yield g, src.unit_fn(pf.read_row_group(g).to_pylist(), f"{src.name}:{Path(path).name}:{g}")
+        return
+    if src.kind in ("ordered", "gen"):
+        rows = [json.loads(line) for line in open(path, encoding="utf-8")]
+        for unit, i in enumerate(range(0, len(rows), 2000)):
+            if unit >= start_unit:
+                yield unit, [t for t in map(src.row_fn, rows[i:i + 2000]) if t]
         return
     if src.kind == "local":
         if start_unit == 0:
@@ -323,6 +369,52 @@ def mix(out_dir: Path, train_out: Path, val_out: Path, seed: int = 20261215, log
     for s in manifest["sources"].values():
         s["share"] = round(s["train_tokens"] / max(total, 1), 4)
     (out_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
+def mix_base(train_out: Path, val_out: Path, dirs=BASE_DIRS, recipe=BASE_MIX, repeat=BASE_REPEAT,
+             seed: int = 20261226, log=print) -> dict:
+    """Taban model karışımı: kaynak başına tarif kadar rastgele blok (+ tekrarlanan küçük kaynaklar)."""
+    rng = random.Random(seed)
+    want = {**recipe, **{n: None for n in repeat}}
+    blocks, manifest = [], {"sources": {}, "block": BLOCK, "seed": seed}
+    for name, quota in want.items():
+        found = [Path(d) for d in dirs if (Path(d) / f"{name}.train.bin").exists()]
+        if not found:
+            log(f"karışım: {name} yok, atlandı")
+            continue
+        path = found[0] / f"{name}.train.bin"
+        n = path.stat().st_size // 2
+        own = [(str(path), i) for i in range(0, n, BLOCK)]
+        rng.shuffle(own)
+        if quota is not None:
+            own = own[:max(1, -(-quota // BLOCK))]
+        own = own * repeat.get(name, 1)
+        blocks += own
+        vp = path.with_name(f"{name}.val.bin")
+        taken = sum(min(BLOCK, n - i) for _, i in own)
+        manifest["sources"][name] = {"train_tokens": taken, "available": n, "repeat": repeat.get(name, 1),
+                                     "val_tokens": vp.stat().st_size // 2 if vp.exists() else 0,
+                                     "license": SOURCES[name].license, "dir": str(found[0])}
+    rng.shuffle(blocks)
+    maps = {}
+    with open(train_out, "wb") as f:
+        for k, (p, i) in enumerate(blocks):
+            if p not in maps:
+                maps[p] = np.memmap(p, dtype=np.uint16, mode="r")
+            maps[p][i:i + BLOCK].tofile(f)
+            if k % 5_000 == 0:
+                log(f"karıştırma {k:,}/{len(blocks):,} blok")
+    with open(val_out, "wb") as f:
+        for name, s in manifest["sources"].items():
+            vp = Path(s["dir"]) / f"{name}.val.bin"
+            if vp.exists():
+                f.write(vp.read_bytes())
+    total = sum(s["train_tokens"] for s in manifest["sources"].values())
+    manifest["train_tokens"] = total
+    for s in manifest["sources"].values():
+        s["share"] = round(s["train_tokens"] / max(total, 1), 4)
+    Path(train_out).with_suffix(".manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return manifest
 
 

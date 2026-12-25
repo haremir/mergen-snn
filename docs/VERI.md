@@ -34,7 +34,7 @@ Aday ama alınmamış: Cosmos-Turkish-Corpus v1.0 (CC BY 4.0, kart 2026-12-24'te
 
 Eski v1 derleminin kaynakları (Ekim 2026): Python belgeleri (PSF), GNU C kılavuzu (GNU FDL), cppreference (CC BY-SA 3.0), Cython belgeleri (Apache-2.0), OSTEP, Computer Science from the Bottom Up (GNU FDL), Dive into Systems (CC BY-NC-ND 4.0), Papers We Love GC makaleleri, Unix Time-Sharing System makalesi.
 
-## Taban model verisi (K39, K40): taslak, kullanıcı onayı bekliyor
+## Taban model verisi (K39, K40)
 Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürütme, araç çağırma); CS bilgisi ağırlıktan çok dış bellekte (K38). Bütçe ~2B token (100M model için ~20 token/parametre; tahmin). Lisanslar 2026-12-24'te HF kartlarından ve API etiketinden okundu; boyutlar HF datasets-server'dan.
 
 ### Aday kaynaklar
@@ -46,11 +46,12 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 | ucinlp/drop | Pasaj üzerinde sayma/karşılaştırma akıl yürütmesi | CC BY-SA 4.0 | 12 MB, 87k | **İndirildi** (77k + 10k) |
 | google/boolq | Pasaja dayalı evet/hayır | CC BY-SA 3.0 | 5 MB, 13k | **İndirildi** (9k + 3k) |
 | deepmind/narrativeqa | Uzun metin (öykü/senaryo) okuma-anlama | Apache-2.0 | 3,2 GB (öykü tam metinleri dahil) | Aday, indirilmedi |
-| HuggingFaceTB/cosmopedia | Sentetik ders kitabı/öykü; kart: Mixtral-8x7B-Instruct-v0.1 (Apache-2.0) ile üretilmiş | Apache-2.0 | 92 GB, 31M (alt küme akışla) | Aday |
+| HuggingFaceTB/cosmopedia | Sentetik ders kitabı/öykü; kart: Mixtral-8x7B-Instruct-v0.1 (Apache-2.0) ile üretilmiş | Apache-2.0 | 92 GB, 31M (alt küme akışla) | **Toplandı** (2026-12-25): stanford 60M, auto_math_text 40M, stories 50M, wikihow 25M, openstax 15M, khanacademy 10M token = 200M (`data/processed/base/cosmo_*`); `web_samples_*` alınmadı (FineWeb-Edu ile örtüşür) |
 | ytu-ce-cosmos/Cosmos-Turkish-Corpus-v1.0 | ~15B token Türkçe web; kart: URL tekilleştirmesi var, içerik tekilleştirmesi gerekebilir | CC BY 4.0 (kart teyit edildi) | 22,8 GB, 9,1M (alt küme akışla) | Aday |
 | google/xquad (`tr`) | Türkçe pasajlı soru-cevap | CC BY-SA 4.0 | 0,2 MB, 1.190 | **İndirildi, yalnız değerlendirme** (eğitime girmez) |
 | allenai/qasper | CS makaleleri üzerine soru-cevap | CC BY 4.0 | Yükleme betiği, boyut okunamadı | CS alan parçası için aday |
-| Üretim (izinli modeller, `scripts/gen_data.py`) | Türkçe pasajlı soru-cevap (`tr_rc`, Türkçe Vikipedi pasajı + çeldirici), araç çağırma (`tool_call`, çalıştırılarak doğrulanan), sohbet | Model beyaz listesi; DeepSeek API şartları 4.2 | — | Görevler yazıldı (K42); DeepSeek ile pilot |
+| Üretim (izinli modeller, `scripts/gen_data.py`) | Türkçe pasajlı soru-cevap (`tr_rc`, Türkçe Vikipedi pasajı + çeldirici), araç çağırma (`tool_call`, `tool_call_synth`; çalıştırılarak/şemayla doğrulanan) | Model beyaz listesi; DeepSeek API şartları 4.2 | 2.384 örnek | **Üretildi** (K42): `gen_tr_rc` 994 örnek 1,18M token, `gen_tools` 1.390 örnek 0,68M token (`data/processed/base/`); araç turları `chat_format.render_tool_dialogue` ile `<tool_call>`/`<tool_result>` işaretli |
+| wikimedia/wikipedia `20231101.en` / `.tr`, In-Context Pretraining düzeni (Shi vd. 2024) | İlgili maddeler aynı bağlamda: multilingual-e5-small gömme → kNN (k=10) → açgözlü gezinti (`data/icp.py`); ön eğitim doğrulama ayrımındaki makaleler alınmaz | CC BY-SA 4.0 | EN 190.464 makale 154,8M token, TR 49.152 makale 51,6M token | **Hazır** (`data/raw/wiki_icp/{en,tr}.ordered.jsonl`, `wiki_icp_*`); komşu benzerliği EN 0,848 / TR 0,853, rastgele çift 0,729 / 0,735 |
 | wikimedia/wikipedia `20231101.tr` pasajları | `tr_rc` üretiminin kaynak pasajları (`--fetch-passages`, giriş bölümleri, 400–1200 karakter; ön eğitim doğrulama ayrımındaki makaleler alınmaz) | CC BY-SA 4.0 | 3.000 pasaj, 1.706 makale | **İndirildi** (`data/raw/rc/wiki_tr_passages.jsonl`) |
 
 İndirilenler `data/raw/rc/<set>/` altında (git'e girmez), HF sürümü: squad_v2 3ffb306f, hotpot_qa 1908d6af, drop 95cda593, boolq 35b264d0, xquad 51adfef1.
@@ -68,32 +69,29 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 - google-research-datasets/natural_questions: CC BY-SA 3.0 ama 58 GB; boş disk 41 GB. Şimdilik dışarıda.
 - allenai/quac: etiket MIT, kart dosya sunmuyor (yükleme betiği); açılıp lisansı okunmadan alınmaz.
 
-### Önerilen bileşim (oranlar öneri, kullanıcıyla kesinleşecek)
-| Bileşen | Kaynak | Pay |
-|---|---|---|
-| Genel İngilizce eğitici metin | FineWeb-Edu | %22 |
-| Türkçe web | FineWeb2-HQ TR (+ Cosmos TR) | %18 |
-| Kod | v4 kod | %15 |
-| Sentetik ders kitabı | Cosmopedia | %10 |
-| Vikipedi EN+TR, ilgili maddeler aynı bağlamda (In-Context Pretraining) | v4 Vikipedi yeniden işlenir | %10 |
-| Pasajlı okuma-anlama, RAFT biçimi (pasaj + çeldiriciler + pasaja dayanan cevap; bir kısmında doğru pasaj yok) | SQuAD v2, HotpotQA, DROP, BoolQ, NarrativeQA | %10 |
-| Stack Exchange | v4 | %7 |
-| Sohbet, araç çağırma, Türkçe pasajlı soru-cevap | OASST2 + üretim | %5 |
-| arXiv CS + yerel belgeler | v4 | %3 |
+### Kurulan karışım (2026-12-26, BPE v2, `--mix-base`)
+`data/processed/bpe_train_base.bin`: **1.948.774.980 eğitim token'ı** (3,9 GB), `bpe_val_base.bin`: 10,35M doğrulama token'ı; kaynak dökümü `bpe_train_base.manifest.json`. Tarif `pretrain_v4.BASE_MIX` / `BASE_REPEAT`, tohum 20261226; her kaynaktan 65.536 token'lık rastgele bloklar alınıp karıştırılır (blok içi sıra, dolayısıyla ICP komşuluğu korunur).
 
- `scripts/build_sft_data.py` (ham açık setler + `data/gen/`) → `scripts/prepare_sft_data.py` (ikili + kayıp maskesi) → `scripts/train_sft.py`.
+| Bileşen | Kaynak | Token | Pay |
+|---|---|---|---|
+| Genel İngilizce eğitici metin | FineWeb-Edu | 520M | %26,7 |
+| Türkçe web | FineWeb2-HQ TR | 400M | %20,5 |
+| Kod | v4 kod | 300M | %15,4 |
+| Sentetik ders kitabı/öykü | Cosmopedia (6 alt küme) | 200M | %10,3 |
+| Vikipedi, ICP düzeni | wiki_icp_en 150M + wiki_icp_tr 50M | 200M | %10,3 |
+| Pasajlı okuma-anlama, RAFT biçimi | SQuAD v2 19,6M, HotpotQA 88,1M, DROP 10,6M, BoolQ 6,0M (hepsi) | 124M | %6,4 |
+| Stack Exchange | v4 | 140M | %7,2 |
+| arXiv CS + yerel belgeler | v4 | 60M | %3,1 |
+| Türkçe pasajlı soru-cevap, araç çağırma | DeepSeek üretimi; `gen_tr_rc` ×2, `gen_tools` ×3 tekrar | 4,4M | %0,2 |
 
-**Kullanılan (2026-12-09):** OASST2 (Apache-2.0, gönüllü insan yazımı, çok turlu; Türkçesi çok az) + Turkish-Alpaca / Turkish-CodeAlpaca. 70.511 eğitim + 1.458 doğrulama.
+Not: üretim payı önerilen %5'in çok altında (bütçe 1,5 $); araç çağırma ve sohbet asıl olarak SFT aşamasında verilecek. ICP kaynaklarının doğrulama payı yok (doğrulama ayrımındaki makaleler toplanırken atlanır). Tokenizer değişirse bütün `data/processed/base` ve `rc` yeniden token'a çevrilmeli.
 
-**Aday:** Stack Exchange kabul edilmiş / yüksek puanlı cevaplar (CC BY-SA 4.0, milyonlarca CS soru-cevap), Dolly-15k (CC BY-SA 3.0) ve Türkçe çevirisi atasoglu/databricks-dolly-15k-tr (Google çevirisi, konular genel).
-
-**Alınmayan Türkçe setler (2026-12-09 taraması):** LLM üretimi veya LLM setinin çevirisi olanlar (serhatkagans/turkish-chat-sft-v3, Uunan/turkish-knowledge-sft, tascib/turkish-instruction…), üretim yöntemi belirsiz olanlar (avometre/turkish-wikipedia-qa), şablonla üretilmiş değersizler (GoktugD/turkish-extractive-qa-1.5m). Türkçe CS/kod talimat verisi için temiz kaynak bulunamadı.
-
-**Hedef bileşim (≥20.000 benzersiz, gerçek sayılar kaynaklara göre yeniden yazılacak):** kod yazma 6.000, CS kavram açıklama 5.000, çok turlu sohbet 4.000, genel sohbet / kimlik 2.000, kapsam dışı / "emin değilim" 2.000, uzun yanıt 1.000+.
-
-**Kurallar:** aynı (soru, yanıt) bir kez, %90'dan fazla benzer sorular elenir; kod örnekleri çalıştırılarak doğrulanır; yanıt uzunluğu çeşitli; sistem istemi birkaç varyant; %5 doğrulama soru bazında ayrılır.
-
-Kullanılmayan: `data/sft/train_stage9.jsonl` (8000 satır, 38 benzersiz).
+```powershell
+.\.venv\Scripts\python.exe scripts\build_pretrain_v4.py --sources cosmo_stanford,cosmo_auto_math_text,cosmo_stories,cosmo_wikihow,cosmo_openstax,cosmo_khanacademy --out data/processed/base
+.\.venv\Scripts\python.exe scripts\build_pretrain_v4.py --prepare-icp en,tr --out data/processed/base
+.\.venv\Scripts\python.exe scripts\build_pretrain_v4.py --sources wiki_icp_tr,wiki_icp_en,gen_tr_rc,gen_tools --out data/processed/base
+.\.venv\Scripts\python.exe scripts\build_pretrain_v4.py --mix-base
+```
 
 ## LLM ile veri üretimi (OpenRouter veya doğrudan DeepSeek API)
 Kod: `scripts/gen_data.py`, `src/mergen/datagen/`. Lisans beyaz listesi, USD bütçe sınırı, kaldığı yerden devam; kod örnekleri testleriyle çalıştırılır, geçmeyen atılır. Her kayıt **kimlik süzgecinden** geçer: başka bir modelin adı (DeepSeek, OpenAI, GPT, Claude, Qwen, Gemini, Llama, Mistral…), "büyük dil modeliyim" kalıbı veya Çince karakter taşıyan çıktı atılır (K42).
