@@ -375,6 +375,11 @@ git checkout arsiv-stage1-9 -- src/mergen/cython_ext
 
 Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aşamaların ara checkpoint'leri (~4,3 GB), geçici yükleme parçaları ve iç içe depo kopyası.
 
+**2026-12-25 disk temizliği** (kullanıcı isteği, git dışı dosyalar; geri alınamaz):
+- `checkpoints/*_step*`, `*_epoch*` ara checkpoint'leri (~5,3 GB). Her koşunun `best` ve `final` kaydı duruyor.
+- `data/processed/bpe_train_v4.bin` (10 GB) ve `bpe_train_v4_1b.bin` (2 GB): v4 karışımı ve ilk 1B'ı. Kaynak başına dosyalar `data/processed/v4/` altında duruyor; `scripts/build_pretrain_v4.py --mix` ile aynı tohumla yeniden üretilir. `bpe_train_v4_250m.bin` (ablasyonlar) korundu. `configs/small/s1_*.yaml` (M10–M12) `bpe_train_v4_1b.bin`'e işaret ediyor; yeniden koşmak için karışım üretilip ilk 1B token'ı ayrılmalı. Yeni taban model (K40) yeni karışım kullanacak.
+- Depo dışı: Hugging Face önbelleği (`~/.cache/huggingface`, 15,8 GB; başka projelerin modelleri, RAG'in e5-small'ı gerekirse yeniden iner), Windows geçici klasörü, Masaüstündeki `mergenX_demo` ve `social-media-ads-phishing` (GitHub'da güncel).
+
 ---
 
 ## 10. Bilinen sorunlar ve teknik borç
