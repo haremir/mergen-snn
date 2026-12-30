@@ -57,7 +57,10 @@ def main() -> None:
     args = parser.parse_args()
 
     tok = Tokenizer.from_file(str(ROOT / "data/processed/tokenizer_bpe_v2.json"))
-    models = {run: load_model(ROOT / f"checkpoints/{run}_final.pt")[0] for run in args.runs}
+    models = {}
+    for run in args.runs:  # final indirilemediyse best kaydı kullanılır
+        path = ROOT / f"checkpoints/{run}_final.pt"
+        models[run] = load_model(path if path.exists() else ROOT / f"checkpoints/{run}_best.pt")[0]
     for prompt in PROMPTS:
         print("=" * 78)
         print(f"İSTEM: {prompt!r}")
