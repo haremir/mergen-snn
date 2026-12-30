@@ -187,6 +187,9 @@ BASE_MIX = {
     "stackexchange": 40_000_000,
 }
 BASE_REPEAT = {"gen_tr_rc": 2, "gen_tools": 3}
+VAL_TOKENS = 4_000_000   # taban doğrulama seti büyüklüğü (token)
+VAL_CHUNK = 4096         # doğrulama parça boyu = eğitim bağlamı
+VAL_STANDIN = {"wiki_icp_en": "wiki_en", "wiki_icp_tr": "wiki_tr"}   # ICP'nin val'i yok; aynı dağılım
 
 
 def list_files(src: Source, api=None) -> list[str]:
@@ -375,7 +378,7 @@ def mix(out_dir: Path, train_out: Path, val_out: Path, seed: int = 20261215, log
 
 
 def mix_base(train_out: Path, val_out: Path, dirs=BASE_DIRS, recipe=BASE_MIX, repeat=BASE_REPEAT,
-             seed: int = 20261226, log=print) -> dict:
+             seed: int = 20261226, log=print, val_tokens: int = VAL_TOKENS) -> dict:
     """Taban model karışımı: kaynak başına tarif kadar rastgele blok (+ tekrarlanan küçük kaynaklar)."""
     rng = random.Random(seed)
     want = {**recipe, **{n: None for n in repeat}}
@@ -407,15 +410,30 @@ def mix_base(train_out: Path, val_out: Path, dirs=BASE_DIRS, recipe=BASE_MIX, re
             maps[p][i:i + BLOCK].tofile(f)
             if k % 5_000 == 0:
                 log(f"karıştırma {k:,}/{len(blocks):,} blok")
-    with open(val_out, "wb") as f:
-        for name, s in manifest["sources"].items():
-            vp = Path(s["dir"]) / f"{name}.val.bin"
-            if vp.exists():
-                f.write(vp.read_bytes())
     total = sum(s["train_tokens"] for s in manifest["sources"].values())
     manifest["train_tokens"] = total
     for s in manifest["sources"].values():
         s["share"] = round(s["train_tokens"] / max(total, 1), 4)
+    # Doğrulama: kaynak başına eğitimdeki payıyla orantılı, VAL_CHUNK'lık rastgele parçalar, karıştırılmış.
+    # Doğrulama çoğu zaman dosyanın yalnız başını okuduğu için (val_max_steps) parçalar sırayla değil
+    # karışık yazılır; böylece kısa ölçüm de bütün karışımı temsil eder.
+    chunks = []
+    for name, src in manifest["sources"].items():
+        vp = next((Path(d) / f"{n}.val.bin" for n in (name, VAL_STANDIN.get(name)) if n
+                   for d in [src["dir"], *dirs] if (Path(d) / f"{n}.val.bin").exists()), None)
+        n_val = vp.stat().st_size // 2 // VAL_CHUNK if vp else 0
+        want = max(1, round(src["share"] * val_tokens / VAL_CHUNK))
+        picked = rng.sample(range(n_val), min(want, n_val))
+        chunks += [(str(vp), i * VAL_CHUNK) for i in picked]
+        src["val_tokens"] = len(picked) * VAL_CHUNK
+        src["val_from"] = vp.stem.removesuffix(".val") if vp else None
+    rng.shuffle(chunks)
+    with open(val_out, "wb") as f:
+        for path, i in chunks:
+            if path not in maps:
+                maps[path] = np.memmap(path, dtype=np.uint16, mode="r")
+            maps[path][i:i + VAL_CHUNK].tofile(f)
+    manifest["val_tokens"] = len(chunks) * VAL_CHUNK
     Path(train_out).with_suffix(".manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     return manifest
 

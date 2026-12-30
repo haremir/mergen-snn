@@ -70,8 +70,26 @@ def test_mix_base_takes_quota_and_repeats(tmp_path, monkeypatch):
     monkeypatch.setattr(pv, "BLOCK", 10)
     np.arange(100, dtype=np.uint16).tofile(d / "fineweb_edu.train.bin")
     np.arange(15, dtype=np.uint16).tofile(d / "gen_tools.train.bin")
-    np.arange(3, dtype=np.uint16).tofile(d / "gen_tools.val.bin")
+    monkeypatch.setattr(pv, "VAL_CHUNK", 4)
+    np.full(40, 1, dtype=np.uint16).tofile(d / "fineweb_edu.val.bin")
+    np.full(8, 2, dtype=np.uint16).tofile(d / "gen_tools.val.bin")
     m = pv.mix_base(tmp_path / "t.bin", tmp_path / "v.bin", dirs=[str(d)], recipe={"fineweb_edu": 30, "yok": 5},
-                    repeat={"gen_tools": 2}, log=lambda *_: None)
+                    repeat={"gen_tools": 2}, log=lambda *_: None, val_tokens=24)
     assert m["sources"]["fineweb_edu"]["train_tokens"] == 30 and m["sources"]["gen_tools"]["train_tokens"] == 30
-    assert np.fromfile(tmp_path / "t.bin", dtype=np.uint16).size == 60 and np.fromfile(tmp_path / "v.bin", dtype=np.uint16).size == 3
+    assert np.fromfile(tmp_path / "t.bin", dtype=np.uint16).size == 60
+    # Doğrulama payla orantılı (%50 / %50 → 3 + 2 parça; gen_tools'ta yalnız 2 parça var) ve karışık
+    val = np.fromfile(tmp_path / "v.bin", dtype=np.uint16).reshape(-1, 4)[:, 0].tolist()
+    assert sorted(val) == [1, 1, 1, 2, 2] and m["val_tokens"] == 20
+
+
+def test_mix_base_val_uses_standin_for_icp(tmp_path, monkeypatch):
+    """ICP kaynağının val'i yok; aynı dağılımdaki v4 Vikipedi val'i kullanılır."""
+    d = tmp_path / "d"
+    d.mkdir()
+    monkeypatch.setattr(pv, "BLOCK", 10)
+    monkeypatch.setattr(pv, "VAL_CHUNK", 4)
+    np.arange(20, dtype=np.uint16).tofile(d / "wiki_icp_en.train.bin")
+    np.full(16, 7, dtype=np.uint16).tofile(d / "wiki_en.val.bin")
+    m = pv.mix_base(tmp_path / "t.bin", tmp_path / "v.bin", dirs=[str(d)], recipe={"wiki_icp_en": 20}, repeat={},
+                    log=lambda *_: None, val_tokens=8)
+    assert m["sources"]["wiki_icp_en"]["val_from"] == "wiki_en" and m["val_tokens"] == 8

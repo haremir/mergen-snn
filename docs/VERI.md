@@ -70,7 +70,7 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 - allenai/quac: etiket MIT, kart dosya sunmuyor (yükleme betiği); açılıp lisansı okunmadan alınmaz.
 
 ### Kurulan karışım (2026-12-30, K45, BPE v2, `--mix-base`)
-`data/processed/bpe_train_base.bin`: **1.788.799.311 eğitim token'ı** (3,6 GB), `bpe_val_base.bin`: 9,67M doğrulama token'ı; kaynak dökümü `bpe_train_base.manifest.json`. Tarif `pretrain_v4.BASE_MIX` / `BASE_REPEAT`, tohum 20261226; her kaynaktan 65.536 token'lık rastgele bloklar alınıp karıştırılır (blok içi sıra, dolayısıyla ICP komşuluğu korunur). Taban model alan bilgisi taşımaz (K38, K45): arXiv CS ve yerel CS belgeleri çıkarıldı (LoRA alan parçasına kalır), kod ve Stack Exchange yalnız yapı/JSON ve akıl yürütme için az tutuldu. İlk kurulum (2026-12-26, 1,95B; kod %15,4, Stack Exchange %7,2, arXiv+yerel %3,1) K28'in CS ağırlığını taşıyordu.
+`data/processed/bpe_train_base.bin`: **1.788.799.311 eğitim token'ı** (3,6 GB), `bpe_val_base.bin`: 4,0M doğrulama token'ı (kaynak başına eğitim payıyla orantılı 4.096 token'lık rastgele parçalar, karışık; Vikipedi ICP için aynı dağılımdaki v4 Vikipedi doğrulaması); kaynak dökümü `bpe_train_base.manifest.json`. Tarif `pretrain_v4.BASE_MIX` / `BASE_REPEAT`, tohum 20261226; her kaynaktan 65.536 token'lık rastgele bloklar alınıp karıştırılır (blok içi sıra, dolayısıyla ICP komşuluğu korunur). Taban model alan bilgisi taşımaz (K38, K45): arXiv CS ve yerel CS belgeleri çıkarıldı (LoRA alan parçasına kalır), kod ve Stack Exchange yalnız yapı/JSON ve akıl yürütme için az tutuldu. İlk kurulum (2026-12-26, 1,95B; kod %15,4, Stack Exchange %7,2, arXiv+yerel %3,1) K28'in CS ağırlığını taşıyordu.
 
 | Bileşen | Kaynak | Token | Pay |
 |---|---|---|---|
@@ -83,7 +83,7 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 | Stack Exchange (soru-cevap biçimi) | v4 | 40M | %2,2 |
 | Türkçe pasajlı soru-cevap, araç çağırma | DeepSeek üretimi; `gen_tr_rc` ×2, `gen_tools` ×3 tekrar | 4,4M | %0,2 |
 
-Not: üretim payı önerilen %5'in çok altında (bütçe 1,5 $); araç çağırma ve sohbet asıl olarak SFT aşamasında verilecek. ICP kaynaklarının doğrulama payı yok (doğrulama ayrımındaki makaleler toplanırken atlanır). Tokenizer değişirse bütün `data/processed/base` ve `rc` yeniden token'a çevrilmeli.
+Not: üretim payı önerilen %5'in çok altında (bütçe 1,5 $); araç çağırma ve sohbet asıl olarak SFT aşamasında verilecek. ICP kaynaklarının kendi doğrulama payı yok (doğrulama ayrımındaki makaleler toplanırken atlanır); yerine v4 `wiki_en`/`wiki_tr` doğrulaması kullanılır. Ölçek denemesi için ilk 200M token ayrı dosya: `bpe_train_base_200m.bin`. Tokenizer değişirse bütün `data/processed/base` ve `rc` yeniden token'a çevrilmeli.
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\build_pretrain_v4.py --sources cosmo_stanford,cosmo_auto_math_text,cosmo_stories,cosmo_wikihow,cosmo_openstax,cosmo_khanacademy --out data/processed/base

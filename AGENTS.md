@@ -18,6 +18,7 @@ Bu depoda çalışan her yapay zeka aracı bu kurallara uyar. İşe başlamadan 
 | `HAFIZA.md` | Proje hafızası (tek kaynak) |
 | `docs/CALISTIRMA.md` | Komutlar: eğitim, izleme, değerlendirme, ölçüm |
 | `docs/VERI.md` | Veri kaynakları, lisanslar, veri üretimi |
+| `docs/RAG.md` | RAG darboğazı, ölçümler ve hızlandırma planı |
 | `configs/` | Yalnız güncel ve çalışan eğitim yapılandırmaları (`configs/<deney>/<koşu>.yaml`) |
 | `src/mergen/` | Kütüphane kodu: `models/`, `data/`, `training/`, `datagen/`, `utils/` |
 | `scripts/` | Komut satırı araçları; her biri başında kullanım örnekli docstring taşır |

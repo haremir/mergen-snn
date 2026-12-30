@@ -30,7 +30,6 @@ from colab_common import (  # noqa: E402  (ortam değişkeni içe aktarmadan ön
 REPO_URL = "https://github.com/haremir/mergen-snn.git"
 CONFIGS = ["configs/spike_levels/s2_l8.yaml", "configs/spike_levels/s2_l1.yaml",
            "configs/spike_levels/s2_l32.yaml", "configs/spike_levels/s2_dense.yaml"]
-VAL_FILES = ["tr", "en", "code", "qa"]
 
 
 def train_bin(configs: list) -> str:
@@ -39,6 +38,17 @@ def train_bin(configs: list) -> str:
     if len(paths) != 1:
         raise SystemExit(f"Kuyruktaki config'ler farklı eğitim verisi kullanıyor: {sorted(paths)}")
     return paths.pop()
+
+
+def val_paths(configs: list) -> list:
+    """Config'lerin doğrulama dosyaları (`val_bin` ve `val_files`), depo köküne göre, tekrarsız."""
+    out = []
+    for c in configs:
+        data = yaml.safe_load(open(ROOT / c, encoding="utf-8"))["data"]
+        for path in [data["val_bin"], *(data.get("val_files") or {}).values()]:
+            if path not in out:
+                out.append(path)
+    return out
 
 
 def setup_code(data: str) -> str:
@@ -77,9 +87,10 @@ def main() -> None:
     if not (ROOT / data).exists():
         raise SystemExit(f"Yok: {data}")
 
-    for name in VAL_FILES:
-        if not (ROOT / f"data/processed/v4_val/{name}.bin").exists():
-            raise SystemExit(f"Yok: data/processed/v4_val/{name}.bin")
+    vals = val_paths(args.configs)
+    for path in vals:
+        if not (ROOT / path).exists():
+            raise SystemExit(f"Yok: {path}")
     if not session_exists(args.session):
         log(f"Oturum açılıyor: {args.session} ({args.gpu})")
         if colab("new", "-s", args.session, "--gpu", args.gpu, interactive=True).returncode != 0:
@@ -106,8 +117,8 @@ def main() -> None:
         if "KURULUM_TAMAM" not in setup.stdout:
             raise SystemExit(f"Kurulum başarısız:\n{setup.stdout[-2000:]}\n{setup.stderr[-2000:]}")
         log(next(l for l in setup.stdout.splitlines() if l.startswith("COMMIT:")))
-    for name in VAL_FILES:
-        upload_file(ROOT / f"data/processed/v4_val/{name}.bin", f"{REMOTE_REPO}/data/processed/v4_val/{name}.bin", args.session)
+    for path in vals:
+        upload_file(ROOT / path, f"{REMOTE_REPO}/{path}", args.session)
 
     result = remote(queue_launch_code(args.configs), args.session)
     if "BASLATILDI" not in result.stdout and "ZATEN_CALISIYOR" not in result.stdout:
