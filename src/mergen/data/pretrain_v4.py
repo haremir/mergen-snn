@@ -174,15 +174,17 @@ SOURCES = {s.name: s for s in [
            prefixes=["data/gen/tool_call.jsonl", "data/gen/tool_call_synth.jsonl"], row_fn=row_gen),
 ]}
 
-# Taban model karışımı (K40 önerisi; token). Kaynak bulunduğu klasörden okunur; "repeat" > 1 küçük
-# kaynakları tekrar eder. Kaynakta yeterli token yoksa olan kadarı alınır.
+# Taban model karışımı (K40, K45; token). Taban model dil, okuma-anlama, akıl yürütme ve araç çağırma
+# öğrenir; alan bilgisi (arXiv CS, yerel CS belgeleri) LoRA parçasına kalır. Kod yalnız yapı/JSON ve
+# akıl yürütme için az tutulur. Kaynak bulunduğu klasörden okunur; "repeat" > 1 küçük kaynakları
+# tekrar eder. Kaynakta yeterli token yoksa olan kadarı alınır.
 BASE_DIRS = ["data/processed/base", "data/processed/rc", "data/processed/v4"]
 BASE_MIX = {
-    "fineweb_edu": 520_000_000, "fineweb2_tr": 400_000_000, "code": 300_000_000,
+    "fineweb_edu": 600_000_000, "fineweb2_tr": 500_000_000, "code": 120_000_000,
     **{f"cosmo_{s}": q for s, q in COSMO_QUOTAS.items()},
     "wiki_icp_en": 150_000_000, "wiki_icp_tr": 50_000_000,
     "rc_squad": None, "rc_hotpot": None, "rc_drop": None, "rc_boolq": None,   # None = hepsi
-    "stackexchange": 140_000_000, "arxiv_cs": 40_000_000, "local_cs": 20_000_000,
+    "stackexchange": 40_000_000,
 }
 BASE_REPEAT = {"gen_tr_rc": 2, "gen_tools": 3}
 

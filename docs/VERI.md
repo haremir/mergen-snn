@@ -69,19 +69,18 @@ Hedef: ~50–100M saf taban model (dil, sohbet, okuduğunu anlama, akıl yürüt
 - google-research-datasets/natural_questions: CC BY-SA 3.0 ama 58 GB; boş disk 41 GB. Şimdilik dışarıda.
 - allenai/quac: etiket MIT, kart dosya sunmuyor (yükleme betiği); açılıp lisansı okunmadan alınmaz.
 
-### Kurulan karışım (2026-12-26, BPE v2, `--mix-base`)
-`data/processed/bpe_train_base.bin`: **1.948.774.980 eğitim token'ı** (3,9 GB), `bpe_val_base.bin`: 10,35M doğrulama token'ı; kaynak dökümü `bpe_train_base.manifest.json`. Tarif `pretrain_v4.BASE_MIX` / `BASE_REPEAT`, tohum 20261226; her kaynaktan 65.536 token'lık rastgele bloklar alınıp karıştırılır (blok içi sıra, dolayısıyla ICP komşuluğu korunur).
+### Kurulan karışım (2026-12-30, K45, BPE v2, `--mix-base`)
+`data/processed/bpe_train_base.bin`: **1.788.799.311 eğitim token'ı** (3,6 GB), `bpe_val_base.bin`: 9,67M doğrulama token'ı; kaynak dökümü `bpe_train_base.manifest.json`. Tarif `pretrain_v4.BASE_MIX` / `BASE_REPEAT`, tohum 20261226; her kaynaktan 65.536 token'lık rastgele bloklar alınıp karıştırılır (blok içi sıra, dolayısıyla ICP komşuluğu korunur). Taban model alan bilgisi taşımaz (K38, K45): arXiv CS ve yerel CS belgeleri çıkarıldı (LoRA alan parçasına kalır), kod ve Stack Exchange yalnız yapı/JSON ve akıl yürütme için az tutuldu. İlk kurulum (2026-12-26, 1,95B; kod %15,4, Stack Exchange %7,2, arXiv+yerel %3,1) K28'in CS ağırlığını taşıyordu.
 
 | Bileşen | Kaynak | Token | Pay |
 |---|---|---|---|
-| Genel İngilizce eğitici metin | FineWeb-Edu | 520M | %26,7 |
-| Türkçe web | FineWeb2-HQ TR | 400M | %20,5 |
-| Kod | v4 kod | 300M | %15,4 |
-| Sentetik ders kitabı/öykü | Cosmopedia (6 alt küme) | 200M | %10,3 |
-| Vikipedi, ICP düzeni | wiki_icp_en 150M + wiki_icp_tr 50M | 200M | %10,3 |
-| Pasajlı okuma-anlama, RAFT biçimi | SQuAD v2 19,6M, HotpotQA 88,1M, DROP 10,6M, BoolQ 6,0M (hepsi) | 124M | %6,4 |
-| Stack Exchange | v4 | 140M | %7,2 |
-| arXiv CS + yerel belgeler | v4 | 60M | %3,1 |
+| Genel İngilizce eğitici metin | FineWeb-Edu | 600M | %33,5 |
+| Türkçe web | FineWeb2-HQ TR | 500M | %28,0 |
+| Vikipedi, ICP düzeni | wiki_icp_en 150M + wiki_icp_tr 50M | 200M | %11,2 |
+| Sentetik ders kitabı/öykü | Cosmopedia (6 alt küme) | 200M | %11,2 |
+| Pasajlı okuma-anlama, RAFT biçimi | SQuAD v2 19,6M, HotpotQA 88,1M, DROP 10,6M, BoolQ 6,0M (hepsi) | 124M | %6,9 |
+| Kod (yapı, JSON, akıl yürütme) | v4 kod | 120M | %6,7 |
+| Stack Exchange (soru-cevap biçimi) | v4 | 40M | %2,2 |
 | Türkçe pasajlı soru-cevap, araç çağırma | DeepSeek üretimi; `gen_tr_rc` ×2, `gen_tools` ×3 tekrar | 4,4M | %0,2 |
 
 Not: üretim payı önerilen %5'in çok altında (bütçe 1,5 $); araç çağırma ve sohbet asıl olarak SFT aşamasında verilecek. ICP kaynaklarının doğrulama payı yok (doğrulama ayrımındaki makaleler toplanırken atlanır). Tokenizer değişirse bütün `data/processed/base` ve `rc` yeniden token'a çevrilmeli.
