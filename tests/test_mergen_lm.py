@@ -352,3 +352,35 @@ def test_dead_neuron_floor_works_without_rate_target():
                               spike_min_rate=0.5, spike_dead_weight=dead_weight, log_every=1000)[0]
 
     assert run(10.0) > run(0.0) + 0.1
+
+
+def test_time_checkpoint_keeps_only_newest(tmp_path):
+    """Dakika bazlı kayıt (0 dk = her adım), yalnız en yeni checkpoint kalır, hafif kopya yazılmaz."""
+    from mergen.training.lm_trainer import step_checkpoints
+    torch.manual_seed(3)
+    model = small_v2(spiking=False)
+    data = torch.randint(0, VOCAB, (8, 17))
+    loader = DataLoader(TensorDataset(data[:, :-1], data[:, 1:]), batch_size=2)
+    opt = torch.optim.SGD(model.parameters(), lr=0.1)
+    train_epoch_lm(model, loader, opt, torch.device("cpu"), num_steps=16, log_every=0, patience_steps=0,
+                   checkpoint_dir=tmp_path, checkpoint_prefix="p", checkpoint_minutes=1e-9,
+                   checkpoint_keep=1, checkpoint_weights=False)
+    files = sorted(f.name for f in tmp_path.iterdir())
+    assert files == ["p_step4.pt"]
+    assert [f.name for f in step_checkpoints(tmp_path, "p")] == ["p_step4.pt"]
+    assert torch.load(tmp_path / "p_step4.pt", weights_only=False)["step"] == 4
+
+
+def test_save_atomic_leaves_old_file_on_failure(tmp_path):
+    """Yazım yarıda kesilirse eski checkpoint bozulmadan kalır."""
+    from mergen.training.lm_trainer import save_atomic
+    path = tmp_path / "c.pt"
+    save_atomic({"step": 1}, path)
+
+    class Boom:
+        def __reduce__(self):
+            raise RuntimeError("kesinti")
+
+    with pytest.raises(RuntimeError):
+        save_atomic({"step": 2, "x": Boom()}, path)
+    assert torch.load(path, weights_only=False)["step"] == 1

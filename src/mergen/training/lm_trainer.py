@@ -1,6 +1,7 @@
 """Dil modeli eğitim döngüsü, doğrulama, öğrenme oranı planı ve spike düzenleyicisi."""
 
 import math
+import os
 from collections import deque
 from pathlib import Path
 import time
@@ -13,6 +14,43 @@ from torch.utils.data import DataLoader
 from mergen.utils.logger import get_logger
 
 logger = get_logger("mergen.lm_trainer")
+
+
+def save_atomic(obj, path) -> None:
+    """Önce geçici dosyaya yazar, diske zorlar, sonra tek hamlede yerine koyar.
+
+    Elektrik kesilirse elde ya eski tam dosya ya yeni tam dosya kalır; yarım yazılmış checkpoint olmaz.
+    """
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    with open(tmp, "wb") as f:
+        torch.save(obj, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def step_checkpoints(checkpoint_dir, prefix: str) -> list:
+    """`<prefix>_step<N>.pt` dosyaları (hafif `_weights` kopyaları hariç), adıma göre artan sırada."""
+    out = []
+    for f in Path(checkpoint_dir).glob(f"{prefix}_step*.pt"):
+        num = f.stem[len(f"{prefix}_step"):]
+        if num.isdigit():
+            out.append((int(num), f))
+    return [f for _, f in sorted(out)]
+
+
+def prune_checkpoints(checkpoint_dir, prefix: str, keep: int) -> None:
+    """En yeni `keep` adım checkpoint'i dışındakileri (ve hafif kopyalarını) siler."""
+    files = step_checkpoints(checkpoint_dir, prefix)
+    for old in files[:-keep] if keep > 0 else files:
+        for stale in (old, old.with_name(f"{old.stem}_weights.pt")):
+            try:
+                if stale.exists():
+                    stale.write_bytes(b"")  # Drive'da silinen dosya çöpte kota tutar; önce boşalt
+                    stale.unlink()
+            except OSError:
+                pass
 
 
 def get_cosine_schedule_with_warmup(
@@ -83,6 +121,9 @@ def train_epoch_lm(
     batch_size: int = 8,
     grad_accum: int = 1,
     best_tracker: Optional[dict] = None,
+    checkpoint_minutes: Optional[float] = None,
+    checkpoint_keep: int = 3,
+    checkpoint_weights: bool = True,
 ) -> Tuple[float, float, float, float, bool, int]:
     """SNN Dil Modeli için 1 epoch eğitim adımı.
 
@@ -95,6 +136,7 @@ def train_epoch_lm(
     step_count = 0
     t_start = time.time()
     t_last_log = t_start
+    t_last_ckpt = t_start
 
     grad_accum = max(int(grad_accum), 1)
     total_steps = max_steps or len(loader) // grad_accum
@@ -218,67 +260,40 @@ def train_epoch_lm(
                         "best_val_loss": best_val_loss,
                         **_build_model_metadata(model, is_bpe),
                     }
-                    torch.save(best_payload, best_path)
+                    save_atomic(best_payload, best_path)
 
-        # Step-level Checkpointing (Her checkpoint_every adımda kaydet, son 3'ü tut)
-        if checkpoint_every and checkpoint_dir and (global_step % checkpoint_every == 0):
+        # Adım checkpoint'i: her checkpoint_every adımda ya da son kayıttan checkpoint_minutes dakika
+        # geçince. Yalnız en yeni checkpoint_keep tanesi tutulur.
+        due_steps = bool(checkpoint_every) and global_step % checkpoint_every == 0
+        due_time = bool(checkpoint_minutes) and time.time() - t_last_ckpt >= checkpoint_minutes * 60
+        if checkpoint_dir and (due_steps or due_time):
+            t_last_ckpt = time.time()
             ckpt_path = Path(checkpoint_dir) / f"{checkpoint_prefix}_step{global_step}.pt"
             cpu_model_state = {k: v.detach().cpu() for k, v in underlying.state_dict().items()}
             avg_recent_loss = (sum(recent_losses) / len(recent_losses)) if recent_losses else (total_loss / max(total_tokens, 1))
             meta = _build_model_metadata(model, is_bpe)
-            torch.save(
-                {
-                    "step": global_step,
-                    "tokens_seen": tokens_seen,
-                    "batch_size": batch_size,
-                    "grad_accum": grad_accum,
-                    "block_size": num_steps,
-                    "epoch": epoch_idx + 1,
-                    "model_state_dict": cpu_model_state,
-                    "optimizer_state_dict": optimizer.state_dict(),
-                    "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
-                    "best_val_loss": best_val_loss,
-                    "rng_state": torch.get_rng_state(),
-                    "train_loss": avg_recent_loss,
-                    **meta,
-                },
-                ckpt_path,
-            )
-            # Hızlı yerel senkronizasyon için hafif ağırlık checkpoint'i
-            weights_ckpt_path = Path(checkpoint_dir) / f"{checkpoint_prefix}_step{global_step}_weights.pt"
-            torch.save(
-                {
-                    "step": global_step,
-                    "tokens_seen": tokens_seen,
-                    "batch_size": batch_size,
-                    "grad_accum": grad_accum,
-                    "block_size": num_steps,
-                    "epoch": epoch_idx + 1,
-                    "model_state_dict": cpu_model_state,
-                    "best_val_loss": best_val_loss,
-                    "train_loss": avg_recent_loss,
-                    **meta,
-                },
-                weights_ckpt_path,
-            )
-            # Sadece son 3 step checkpoint'ini tut, eskileri sil
-            step_files = sorted(
-                [f for f in Path(checkpoint_dir).glob(f"{checkpoint_prefix}_step[0-9]*.pt") if not f.stem.endswith("_weights")],
-                key=lambda f: int(f.stem.replace(f"{checkpoint_prefix}_step", ""))
-                if f.stem.replace(f"{checkpoint_prefix}_step", "").isdigit()
-                else 0,
-            )
-            if len(step_files) > 3:
-                for old_f in step_files[:-3]:
-                    try:
-                        w_old = Path(checkpoint_dir) / f"{old_f.stem}_weights.pt"
-                        for stale in (old_f, w_old):
-                            if stale.exists():
-                                # Drive'da silinen dosya çöpte kota tutar; önce boşalt
-                                stale.write_bytes(b"")
-                                stale.unlink()
-                    except OSError:
-                        pass
+            light = {
+                "step": global_step,
+                "tokens_seen": tokens_seen,
+                "batch_size": batch_size,
+                "grad_accum": grad_accum,
+                "block_size": num_steps,
+                "epoch": epoch_idx + 1,
+                "model_state_dict": cpu_model_state,
+                "best_val_loss": best_val_loss,
+                "train_loss": avg_recent_loss,
+                **meta,
+            }
+            save_atomic({
+                **light,
+                "optimizer_state_dict": optimizer.state_dict(),
+                "scheduler_state_dict": scheduler.state_dict() if scheduler is not None else None,
+                "rng_state": torch.get_rng_state(),
+            }, ckpt_path)
+            if checkpoint_weights:  # hızlı yerel eşitleme için hafif ağırlık kopyası (Colab)
+                save_atomic(light, Path(checkpoint_dir) / f"{checkpoint_prefix}_step{global_step}_weights.pt")
+            prune_checkpoints(checkpoint_dir, checkpoint_prefix, checkpoint_keep)
+            logger.info(f"Checkpoint: {ckpt_path.name}")
 
         if log_every and (current_step_in_epoch % log_every == 0 or current_step_in_epoch == total_steps):
             now = time.time()

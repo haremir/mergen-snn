@@ -1,0 +1,57 @@
+# Taban model (K44, K45) CPU pilotu: ~10M, a6 spike ayarı (β=0, çıkış ve Q/K float, aktiflik hedefi %15),
+# yeni karışım (bpe_train_base.bin). Amaç tam eğitim değil: veri hattı, kaybın düşmesi, hız ve
+# elektrik kesintisinden sonra kaldığı yerden sürme. Checkpoint 10 dakikada bir, yalnız en yenisi tutulur.
+# Çalıştırma: .venv\Scripts\python.exe scripts\train_lm.py --config configs/base/b0_pilot_10m.yaml
+data:
+  block_size: 512
+  batch_size: 16
+  train_bin: data/processed/bpe_train_base.bin
+  val_bin: data/processed/bpe_val_base.bin
+  use_streaming: true
+  num_workers: 0
+  pin_memory: false
+model:
+  name: mergen_lm
+  vocab_size: 16384
+  embed_dim: 256
+  hidden_size: 256
+  num_blocks: 8
+  num_heads: 4
+  ffn_hidden: 768
+  max_seq: 512
+  spiking: true
+  spike_mode: inputs
+  spike_levels: 8
+  spike_signed: true
+  membrane_beta: 0.0
+  threshold: 0.5
+  tie_weights: true
+  dense_sites:
+  - qk
+  - head
+training:
+  run_name: b0_pilot_10m
+  epochs: 1
+  max_steps_per_epoch: 2000
+  grad_accum_steps: 1
+  learning_rate: 0.001
+  optimizer: adamw
+  weight_decay: 0.1
+  precision: fp32
+  warmup_steps: 100
+  checkpoint_every: 0
+  checkpoint_minutes: 10
+  checkpoint_keep: 1
+  checkpoint_weights: false
+  compile: false
+  eval_every: 250
+  val_max_steps: 20
+  resume: auto
+  checkpoint_dir: checkpoints
+  device: cpu
+  log_every: 25
+  clip_grad_norm: 1.0
+  spike_reg_weight: 10.0
+  target_spike: 0.15
+  spike_min_rate: 0.02
+  spike_dead_weight: 10.0

@@ -16,6 +16,7 @@ Colab komut satırı aracı (bir kez): `colabapi` + `google-colab-cli>=0.8.1`, `
 ```
 - Koşu adı `training.run_name`; kayıtlar `checkpoints/<koşu>_step*.pt`, `_best.pt`, `_final.pt`.
 - `--resume` kaldığı yerden sürdürür. Birden çok yapılandırma: `scripts/run_queue.py` (bitmiş koşuyu atlar).
+- Elektrik kesintisine karşı (yerel): `training.checkpoint_minutes: 10` (dakika bazlı kayıt), `checkpoint_keep: 1` (yalnız en yeni adım kaydı), `checkpoint_weights: false` (hafif kopya yok; epoch kaydı adım kayıtlarını, final kaydı epoch kayıtlarını siler). Kayıtlar geçici dosyaya yazılıp diske zorlanır ve tek hamlede yerine konur (`save_atomic`); `resume: auto` okunamayan kayıtta bir öncekine düşer, yarım `.pt.tmp` dosyalarını siler. Örnek: `configs/base/b0_pilot_10m.yaml`.
 
 ## Eğitim (Colab)
 Küçük deney kuyruğu (17M, üç koşu):

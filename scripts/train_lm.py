@@ -35,6 +35,9 @@ from mergen.models.mergen_lm import MergenLM
 from mergen.training.lm_trainer import (
     eval_epoch_lm,
     get_cosine_schedule_with_warmup,
+    prune_checkpoints,
+    save_atomic,
+    step_checkpoints,
     train_epoch_lm,
 )
 from mergen.utils.device import device_name, get_device
@@ -154,6 +157,11 @@ def main():
         max_steps_per_epoch = int(max_steps_per_epoch)
     log_every = int(cfg.get("training", {}).get("log_every", 100))
     checkpoint_every = int(cfg.get("training", {}).get("checkpoint_every", 500))
+    # Yerelde elektrik kesintisine karşı: dakika bazlı kayıt, yalnız en yeni checkpoint, hafif kopya yok
+    checkpoint_minutes = cfg.get("training", {}).get("checkpoint_minutes")
+    checkpoint_minutes = float(checkpoint_minutes) if checkpoint_minutes else None
+    checkpoint_keep = int(cfg.get("training", {}).get("checkpoint_keep", 3))
+    checkpoint_weights = bool(cfg.get("training", {}).get("checkpoint_weights", True))
     resume_cfg = cfg.get("training", {}).get("resume", False)
     resume_flag = args.resume if args.resume is not None else resume_cfg
 
@@ -312,38 +320,31 @@ def main():
     best_ckpt_path = checkpoints_dir / f"{prefix}_best.pt"
 
     if resume_flag:
-        resume_target = None
-        # 1. Eğer doğrudan bir dosya yolu verilmişse
+        for leftover in checkpoints_dir.glob(f"{prefix}_*.pt.tmp"):  # kesintide yarım kalan yazım
+            leftover.unlink(missing_ok=True)
+        # Aday sırası: verilen yol; yoksa en yeniden eskiye adım, epoch, en iyi checkpoint'ler
         if isinstance(resume_flag, str) and resume_flag != "auto" and Path(resume_flag).exists():
-            resume_target = Path(resume_flag)
+            candidates = [Path(resume_flag)]
         else:
-            # 2. Önce en yüksek step checkpoint'ini ara (checkpoints/{prefix}_step*.pt)
-            step_files = sorted(
-                checkpoints_dir.glob(f"{prefix}_step*.pt"),
-                key=lambda f: int(f.stem.replace(f"{prefix}_step", ""))
-                if f.stem.replace(f"{prefix}_step", "").isdigit()
-                else 0,
+            epoch_files = sorted(
+                (f for f in checkpoints_dir.glob(f"{prefix}_epoch*.pt") if f.stem[len(f"{prefix}_epoch"):].isdigit()),
+                key=lambda f: int(f.stem[len(f"{prefix}_epoch"):]),
             )
-            if step_files:
-                resume_target = step_files[-1]
-            else:
-                # 3. Epoch checkpoint'lerini ara (checkpoints/{prefix}_epoch*.pt)
-                epoch_files = sorted(
-                    checkpoints_dir.glob(f"{prefix}_epoch*.pt"),
-                    key=lambda f: int(f.stem.replace(f"{prefix}_epoch", ""))
-                    if f.stem.replace(f"{prefix}_epoch", "").isdigit()
-                    else 0,
-                )
-                if epoch_files:
-                    resume_target = epoch_files[-1]
-                elif (checkpoints_dir / f"{prefix}_best.pt").exists():
-                    resume_target = checkpoints_dir / f"{prefix}_best.pt"
+            candidates = step_checkpoints(checkpoints_dir, prefix)[::-1] + epoch_files[::-1] + [best_ckpt_path]
+        resume_target, ckpt_data = None, None
+        for cand in candidates:
+            if not cand.exists():
+                continue
+            try:
+                ckpt_data = torch.load(cand, map_location="cpu", weights_only=False)
+                resume_target = cand
+                break
+            except Exception as e:  # bozuk dosya: bir öncekine düş, sıfırdan başlama
+                logger.warning(f"Checkpoint okunamadı ({cand.name}: {e}); bir öncekine bakılıyor.")
 
-        if resume_target and resume_target.exists():
+        if resume_target is not None:
             logger.info(f"Resume checkpoint yükleniyor: {resume_target}")
             try:
-                map_loc = "cpu"
-                ckpt_data = torch.load(resume_target, map_location=map_loc, weights_only=False)
                 ckpt_embed = ckpt_data.get("embed_dim", embed_dim)
                 ckpt_hidden = ckpt_data.get("hidden_size", hidden_size)
                 is_mismatch = ckpt_embed != embed_dim or ckpt_hidden != hidden_size
@@ -431,6 +432,9 @@ def main():
             scheduler=scheduler,
             chars_per_token=chars_per_token,
             checkpoint_every=checkpoint_every,
+            checkpoint_minutes=checkpoint_minutes,
+            checkpoint_keep=checkpoint_keep,
+            checkpoint_weights=checkpoint_weights,
             checkpoint_dir=checkpoints_dir,
             checkpoint_prefix=prefix,
             epoch_idx=epoch,
@@ -502,29 +506,32 @@ def main():
             "rng_state": torch.get_rng_state(),
             **model_meta,
         }
-        torch.save(ckpt_payload, ckpt_path)
+        save_atomic(ckpt_payload, ckpt_path)
         logger.info(f"Checkpoint kaydedildi: {ckpt_path}")
+        if not checkpoint_weights:  # yerel mod: epoch kaydı adım kayıtlarını eskitir, yer tutmasın
+            prune_checkpoints(checkpoints_dir, prefix, 0)
 
-        # Hafifletilmiş ağırlık checkpoint'i (~190MB)
-        epoch_weights_path = checkpoints_dir / f"{prefix}_epoch{epoch + 1}_weights.pt"
-        torch.save({
-            "epoch": epoch + 1,
-            "step": global_step,
-            "tokens_seen": tokens_seen,
-            "batch_size": batch_size,
-            "grad_accum": grad_accum,
-            "block_size": block_size,
-            "model_state_dict": cpu_model_state,
-            "val_loss": val_loss,
-            "best_val_loss": best_val_loss,
-            **model_meta,
-        }, epoch_weights_path)
-        logger.info(f"Hafif ağırlık kaydedildi: {epoch_weights_path}")
+        if checkpoint_weights:
+            # Hafifletilmiş ağırlık checkpoint'i (~190MB)
+            epoch_weights_path = checkpoints_dir / f"{prefix}_epoch{epoch + 1}_weights.pt"
+            save_atomic({
+                "epoch": epoch + 1,
+                "step": global_step,
+                "tokens_seen": tokens_seen,
+                "batch_size": batch_size,
+                "grad_accum": grad_accum,
+                "block_size": block_size,
+                "model_state_dict": cpu_model_state,
+                "val_loss": val_loss,
+                "best_val_loss": best_val_loss,
+                **model_meta,
+            }, epoch_weights_path)
+            logger.info(f"Hafif ağırlık kaydedildi: {epoch_weights_path}")
 
         if is_best:
             best_val_loss = val_loss
             ckpt_payload["best_val_loss"] = best_val_loss
-            torch.save(ckpt_payload, best_ckpt_path)
+            save_atomic(ckpt_payload, best_ckpt_path)
             logger.info(f"Yeni en iyi model kaydedildi: {best_ckpt_path} (val_loss={val_loss:.4f})")
 
         if early_stopped:
@@ -534,7 +541,7 @@ def main():
     # Final model checkpoint
     final_ckpt_path = checkpoints_dir / f"{prefix}_final.pt"
     cpu_model_state = {k: v.detach().cpu() for k, v in model.state_dict().items()}
-    torch.save(
+    save_atomic(
         {
             "epoch": len(train_losses),
             "step": global_step,
@@ -551,6 +558,9 @@ def main():
         final_ckpt_path,
     )
     logger.info(f"Final model kaydedildi: {final_ckpt_path}")
+    if not checkpoint_weights:  # yerel mod: eğitim bitti, final (optimizer dahil) epoch kayıtlarının yerini alır
+        for f in checkpoints_dir.glob(f"{prefix}_epoch*.pt"):
+            f.unlink(missing_ok=True)
 
     # Eğitim eğrisi kaydet
     if len(train_losses) > 0:
