@@ -384,3 +384,29 @@ def test_save_atomic_leaves_old_file_on_failure(tmp_path):
     with pytest.raises(RuntimeError):
         save_atomic({"step": 2, "x": Boom()}, path)
     assert torch.load(path, weights_only=False)["step"] == 1
+
+
+def test_sft_segments_match_whole_text_and_mask_assistant_only():
+    """Segment segment token'a çevirmek bütün metinle aynı; yalnız asistan tokenları eğitilir."""
+    import sys
+    from tokenizers import Tokenizer
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    from prepare_sft_data import encode_sample
+    from mergen.data.chat_format import TOOL_CALL, render_tool_dialogue
+    tok = Tokenizer.from_file(str(Path(__file__).resolve().parent.parent / "data/processed/tokenizer_bpe_v2.json"))
+    tool_row = {"system": "Sen Mergen'sin.", "tools": [{"name": "led", "parameters": {}}],
+                "messages": [{"role": "user", "content": "Işığı yak"},
+                             {"role": "assistant", "tool_calls": [{"name": "led", "arguments": {"on": True}}]},
+                             {"role": "tool", "name": "led", "content": "{\"ok\": true}"},
+                             {"role": "assistant", "content": "Işık yandı."}]}
+    chat_row = {"system": "S", "user": "ikinci soru", "assistant": "ikinci cevap", "history": [["bir", "cevap bir"]]}
+    for row, whole in [(tool_row, render_tool_dialogue(tool_row["system"], tool_row["tools"], tool_row["messages"])),
+                       (chat_row, "<system>S<endoftext><user>bir<endoftext><assistant>cevap bir<endoftext>"
+                                  "<user>ikinci soru<endoftext><assistant>ikinci cevap<endoftext>")]:
+        ids, trained = encode_sample(tok, row)
+        assert ids == tok.encode(whole).ids
+        text = tok.decode([i for i, t in zip(ids, trained) if t], skip_special_tokens=False)
+        assert "<user>" not in text and "<system>" not in text and "<tool_result>" not in text
+        assert text.count("<endoftext>") == 2
+    ids, trained = encode_sample(tok, tool_row)
+    assert TOOL_CALL in tok.decode([i for i, t in zip(ids, trained) if t], skip_special_tokens=False)

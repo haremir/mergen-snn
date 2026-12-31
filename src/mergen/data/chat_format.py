@@ -19,7 +19,8 @@ OpenAI uyumlu sunucu <tool_call> satırlarını `tool_calls` alanına çevirir; 
 import json
 from typing import List, Optional, Sequence, Tuple
 
-SYSTEM_PROMPT = "Sen Mergen'sin, yardımsever bir asistansın. Bilgisayar bilimi ve kodlama konularında uzmansın."  # SFT verisiyle aynı olmalı
+# SFT verisiyle aynı olmalı. K49: taban model genel konuşur, alan uzmanlığı LoRA ile gelir (K45).
+SYSTEM_PROMPT = "Sen Mergen'sin, yardımsever bir asistansın."
 END_TOKEN = "<endoftext>"
 
 
@@ -65,28 +66,45 @@ def _dump(obj) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
 
-def render_tool_dialogue(system: str, tools: Sequence[dict], messages: Sequence[dict]) -> str:
-    """Araç tanımları ve mesajlar (OpenAI biçimi) → modelin gördüğü düz metin."""
+Segment = Tuple[str, bool]  # (metin, kaybı hesaplanır mı); eğitilen segment "<assistant>" ile başlar
+
+
+def tool_dialogue_segments(system: str, tools: Sequence[dict], messages: Sequence[dict]) -> List[Segment]:
+    """Araç tanımları ve mesajlar (OpenAI biçimi) → segmentler; yalnız asistan segmentleri eğitilir."""
     head = system.strip()
     if tools:
         head += "\n\n# Tools\n" + "\n".join(_dump(t) for t in tools)
-    out = [f"<system>{head}{END_TOKEN}"]
+    out = [(f"<system>{head}{END_TOKEN}", False)]
     for m in messages:
         if m["role"] == "user":
-            out.append(f"<user>{m['content'].strip()}{END_TOKEN}")
+            out.append((f"<user>{m['content'].strip()}{END_TOKEN}", False))
         elif m["role"] == "assistant" and m.get("tool_calls"):
             calls = "\n".join(TOOL_CALL + _dump({"name": c["name"], "arguments": c.get("arguments") or {}}) for c in m["tool_calls"])
-            out.append(f"<assistant>{calls}{END_TOKEN}")
+            out.append((f"<assistant>{calls}{END_TOKEN}", True))
         elif m["role"] == "tool":
             content = m["content"]
             try:
                 content = json.loads(content)
             except (TypeError, ValueError):
                 pass
-            out.append(f"{TOOL_RESULT}{_dump({'name': m.get('name', ''), 'result': content})}{END_TOKEN}")
+            out.append((f"{TOOL_RESULT}{_dump({'name': m.get('name', ''), 'result': content})}{END_TOKEN}", False))
         else:
-            out.append(f"<assistant>{m['content'].strip()}{END_TOKEN}")
-    return "".join(out)
+            out.append((f"<assistant>{m['content'].strip()}{END_TOKEN}", True))
+    return out
+
+
+def render_tool_dialogue(system: str, tools: Sequence[dict], messages: Sequence[dict]) -> str:
+    """Araç tanımları ve mesajlar (OpenAI biçimi) → modelin gördüğü düz metin."""
+    return "".join(text for text, _ in tool_dialogue_segments(system, tools, messages))
+
+
+def chat_segments(user: str, assistant: str, system: str = SYSTEM_PROMPT, history: History = ()) -> List[Segment]:
+    """build_prompt ile aynı metin, segmentlere bölünmüş; önceki turların asistan yanıtları da eğitilir."""
+    out = [(f"<system>{system.strip()}{END_TOKEN}", False)]
+    for u, a in [*history, (user, assistant)]:
+        out.append((f"<user>{u.strip()}{END_TOKEN}", False))
+        out.append((f"<assistant>{a.strip()}{END_TOKEN}", True))
+    return out
 
 
 def parse_tool_calls(text: str) -> List[dict]:

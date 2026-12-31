@@ -22,11 +22,29 @@ if str(repo_root / "src") not in sys.path:
 import numpy as np
 from tokenizers import Tokenizer
 
-from mergen.data.chat_format import END_TOKEN, SYSTEM_PROMPT, build_prompt, end_token_id
+from mergen.data.chat_format import SYSTEM_PROMPT, chat_segments, end_token_id, tool_dialogue_segments
 
 # Windows Unicode uyumluluğu
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
+
+
+def encode_sample(tokenizer, item: dict):
+    """Satır → (token id'leri, token başına eğitilir mi). Eğitilen: asistan segmentlerinin "<assistant>"
+    işaretinden sonraki tokenları (bitiş işareti dahil). Segmentler özel işaretle başladığı için ayrı ayrı
+    token'a çevirmek bütün metni çevirmekle aynı sonucu verir (test edildi)."""
+    if "messages" in item:
+        segments = tool_dialogue_segments(item.get("system", ""), item.get("tools") or [], item["messages"])
+    else:
+        segments = chat_segments(item.get("user", ""), item.get("assistant", ""),
+                                 (item.get("system") or "").strip() or SYSTEM_PROMPT,
+                                 [tuple(h) for h in item.get("history", [])])
+    ids, trained = [], []
+    for text, train in segments:
+        seg = tokenizer.encode(text).ids
+        ids += seg
+        trained += [False] + [train] * (len(seg) - 1)
+    return ids, trained
 
 
 def prepare_sft_data(
@@ -64,45 +82,30 @@ def prepare_sft_data(
     with open(jsonl_path, "r", encoding="utf-8") as f:
         lines = [json.loads(line) for line in f if line.strip()]
 
-    unique = len({(x.get("user", "").strip(), x.get("assistant", "").strip()) for x in lines})
+    unique = len({json.dumps(x.get("messages")) if "messages" in x else (x.get("user", "").strip(), x.get("assistant", "").strip())
+                  for x in lines})
     print(f"Toplam {len(lines)} örnek işleniyor ({unique} benzersiz soru-cevap)...")
     if unique < len(lines) * 0.9:
         print(f"UYARI: satırların yalnızca %{100 * unique / len(lines):.1f}'i benzersiz; model ezberler.")
 
-    for i, item in enumerate(lines):
-        system_text = item.get("system", "").strip()
-        user_text = item.get("user", "").strip()
-        asst_text = item.get("assistant", "").strip()
-
-        history = [(u, a) for u, a in item.get("history", [])]
-        prefix_str = build_prompt(user_text, system_text or SYSTEM_PROMPT, history)
-        full_str = f"{prefix_str}{asst_text}{END_TOKEN}"
-
-        p_ids = tokenizer.encode(prefix_str).ids
-        f_ids = tokenizer.encode(full_str).ids
-
-        total_tokens_all += len(f_ids)
-
-        if len(f_ids) > max_seq_len:
-            truncated_count += 1
-            f_ids = f_ids[:max_seq_len]
-
-        # Padding (sağdan dolgu)
-        pad_len = max_seq_len - len(f_ids)
-        padded_ids = f_ids + [pad_id] * pad_len
-
-        # Maske hesaplama: Causal LM'de x = padded_ids[:-1], y = padded_ids[1:]
-        # y[t] = padded_ids[t + 1] hedefinin asistan yanıtına ait olduğu adımlar
+    dropped_long = 0
+    for item in lines:
+        ids, mask_tokens = encode_sample(tokenizer, item)
+        total_tokens_all += len(ids)
+        if len(ids) > max_seq_len:
+            # Kırpmak belgeli örneklerde cevabı keser; örnek atılır.
+            dropped_long += 1
+            continue
+        padded_ids = ids + [pad_id] * (max_seq_len - len(ids))
+        # x = ids[:-1], y = ids[1:]: y[t] eğitilen bir token ise mask[t] = 1
         mask = [0] * (max_seq_len - 1)
-        start_idx = max(0, len(p_ids) - 1)
-        end_idx = min(len(f_ids) - 1, max_seq_len - 1)
-
-        for t in range(start_idx, end_idx):
-            mask[t] = 1
-            total_assistant_tokens += 1
-
+        for j in range(1, len(ids)):
+            if mask_tokens[j]:
+                mask[j - 1] = 1
+                total_assistant_tokens += 1
         samples_input_ids.append(padded_ids)
         samples_loss_masks.append(mask)
+    truncated_count = dropped_long
 
     arr_input = np.array(samples_input_ids, dtype=np.uint16)
     arr_mask = np.array(samples_loss_masks, dtype=np.uint8)
@@ -115,7 +118,7 @@ def prepare_sft_data(
     arr_mask.tofile(mask_bin_path)
 
     meta = {
-        "num_samples": len(lines),
+        "num_samples": len(samples_input_ids),
         "unique_samples": unique,
         "max_seq_len": max_seq_len,
         "input_bin": str(train_bin_path.name),
@@ -139,7 +142,7 @@ def prepare_sft_data(
     print(f"Toplam Ham Token             : {meta['total_tokens_raw']}")
     print(f"Süpervize Edilen Token (Asst): {meta['total_assistant_supervised_tokens']}")
     print(f"Ortalama Token / Örnek       : {meta['average_tokens_per_sample']}")
-    print(f"Kırpılan (Truncated) Örnek   : {meta['truncated_samples']}")
+    print(f"Atılan (uzun) Örnek          : {meta['truncated_samples']}")
     print(f"Kaydedilen Dosyalar          : {train_bin_path}, {mask_bin_path}, {meta_json_path}")
     print("=" * 60)
 

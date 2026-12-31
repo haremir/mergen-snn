@@ -4,6 +4,10 @@ Kaynaklar (data/sft/raw/): OASST2 (İngilizce, çok turlu, Apache-2.0), Turkish-
 Turkish-CodeAlpaca-20k. Claude veya Anthropic çıktısı içeren hiçbir kaynak kullanılmaz.
 
 Çıktı satırı: {"system", "user", "assistant", "history": [[user, assistant], ...], "source"}
+Araç diyaloğu satırı: {"system", "tools", "messages", "source"} (`chat_format.tool_dialogue_segments`).
+
+K49 karışımı (taban modelin ince ayarı: sohbet + araç çağırma + belgeden okuma; kod ve CS yok):
+    python scripts/build_sft_data.py --mix k49          # → data/sft/train_v3.jsonl, val_v3.jsonl
 """
 
 import argparse
@@ -16,7 +20,10 @@ from collections import Counter
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional
 
-SYSTEM = "Sen Mergen'sin, yardımsever bir asistansın. Bilgisayar bilimi ve kodlama konularında uzmansın."
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+SYSTEM = "Sen Mergen'sin, yardımsever bir asistansın. Bilgisayar bilimi ve kodlama konularında uzmansın."  # v2 karışımı
 CS_WORDS = re.compile(
     r"\b(python|javascript|typescript|java|c\+\+|c#|rust|golang|sql|html|css|code|coding|program(?:ming)?|"
     r"function|algorithm|compiler|array|linux|git|api|bug|database|regex|recursion|software|"
@@ -78,20 +85,93 @@ def gen_samples(gen_dir: Path) -> Iterable[dict]:
 
 
 def total_chars(sample: dict) -> int:
+    if "messages" in sample:
+        return sum(len(str(m.get("content") or "")) for m in sample["messages"]) + len(json.dumps(sample["tools"]))
     return len(sample["user"]) + len(sample["assistant"]) + sum(len(u) + len(a) for u, a in sample["history"])
 
 
-def build(samples: Iterable[dict], val_percent: int = 2):
-    """Tekrarları ve aşırı uzunları eler; kullanıcı metninin özetine göre train/val ayırır."""
+def _texts(sample: dict):
+    """Tekrar ve train/val ayrımı için (kullanıcı, asistan) metni."""
+    if "messages" in sample:
+        users = [m["content"] for m in sample["messages"] if m["role"] == "user"]
+        return users[0], json.dumps(sample["messages"], ensure_ascii=False)
+    return sample["user"] + "".join(u for u, _ in sample["history"]), sample["assistant"]
+
+
+# --- K49 karışımı ---------------------------------------------------------------------------------
+
+K49 = {  # kaynak: (örnek sayısı, tekrar); sayı None = hepsi
+    "chat_tr": (12000, 1), "chat_en": (6000, 1), "tools": (None, 2),
+    "rag_squad": (5000, 1), "rag_hotpot": (2500, 1), "rag_boolq": (1200, 1), "rag_drop": (1200, 1), "rag_tr": (None, 2),
+}
+K49_MAX_CHARS = 7000  # belgeli örnekler uzun; 2048 token sınırının altında kalsın
+
+
+def k49_samples(args, rng) -> Iterable[dict]:
+    from mergen.data.chat_format import SYSTEM_PROMPT
+    from mergen.data.reading_comprehension import build_texts, raft_to_chat
+    from mergen.datagen.tasks import identity_ok
+
+    def take(name, rows):
+        n, repeat = K49[name]
+        rows = [r for r in rows if identity_ok({"t": json.dumps(r, ensure_ascii=False)}) or r.get("_context_ok")]
+        rng.shuffle(rows)
+        for r in rows[:n] * repeat:
+            yield {**r, "source": name}
+
+    # sohbet: Türkçe Alpaca (v2 dosyasından, kod ve CS dışı) ve OASST2 genel İngilizce, çok turlu
+    v2 = [json.loads(l) for l in open(Path(args.out) / "train_v2.jsonl", encoding="utf-8")]
+    chat_tr = [{"system": SYSTEM_PROMPT, "user": s["user"], "assistant": s["assistant"], "history": s["history"]}
+               for s in v2 if s["source"] == "tr_alpaca" and not CS_WORDS.search(s["user"] + s["assistant"])]
+    yield from take("chat_tr", chat_tr)
+    chat_en = [{"system": SYSTEM_PROMPT, "user": s["user"], "assistant": s["assistant"], "history": s["history"]}
+               for s in oasst_samples(Path(args.raw) / "oasst2_ready.jsonl.gz", "en", general=10 ** 6)
+               if not CS_WORDS.search(s["user"] + s["assistant"] + json.dumps(s["history"]))]
+    yield from take("chat_en", chat_en)
+
+    # araç çağırma (DeepSeek üretimi; değerlendirme setindeki araç şemaları burada yok)
+    tools = []
+    for name in ("tool_call", "tool_call_synth"):
+        for line in open(Path(args.gen) / f"{name}.jsonl", encoding="utf-8"):
+            row = json.loads(line)
+            tools.append({"system": row["system"], "tools": row["tools"], "messages": row["messages"]})
+    yield from take("tools", tools)
+
+    # belgeden okuma: RAFT biçimi (ön eğitimdekiyle aynı), sohbet turlarına bölünmüş
+    import pyarrow.parquet as pq
+    rc = Path(args.rc)
+    files = {"rag_squad": ("squad", rc / "squad_v2/squad_v2/train-00000-of-00001.parquet"),
+             "rag_hotpot": ("hotpot", rc / "hotpot_qa/distractor/train-00000-of-00002.parquet"),
+             "rag_boolq": ("boolq", rc / "boolq/data/train-00000-of-00001.parquet"),
+             "rag_drop": ("drop", rc / "drop/data/train-00000-of-00001.parquet")}
+    for name, (fmt, path) in files.items():
+        table = pq.read_table(path)
+        n = K49[name][0] * (6 if fmt in ("squad", "drop") else 1)  # pasaj başına birkaç soru: satır fazla alınır
+        start = rng.randrange(max(1, table.num_rows - n))
+        rows = table.slice(start, n).to_pylist()  # ardışık: aynı pasajın soruları bir arada
+        chats = [c for c in (raft_to_chat(x, "en") for x in build_texts(fmt, rows, f"k49-{name}")) if c]
+        yield from take(name, chats)
+    tr = [raft_to_chat(json.loads(l)["text"], "tr") for l in open(Path(args.gen) / "tr_rc.jsonl", encoding="utf-8")]
+    yield from take("rag_tr", [c | {"_context_ok": True} for c in tr if c])
+
+
+
+def build(samples: Iterable[dict], val_percent: int = 2, max_chars: int = MAX_CHARS, allow_repeat: bool = False):
+    """Tekrarları ve aşırı uzunları eler; kullanıcı metninin özetine göre train/val ayırır.
+
+    allow_repeat: karışımın bilerek tekrarladığı kaynaklar (K49 `tekrar`) elenmez.
+    """
     seen = set()
     train, val, dropped = [], [], Counter()
     for sample in samples:
-        if total_chars(sample) > MAX_CHARS:
+        sample.pop("_context_ok", None)
+        if total_chars(sample) > max_chars:
             dropped["uzun"] += 1
             continue
-        key = hashlib.sha256((normalize(sample["user"]) + "\x00" + normalize(sample["assistant"])).encode()).hexdigest()
-        question = hashlib.sha256(normalize(sample["user"]).encode()).hexdigest()
-        if key in seen:
+        user, assistant = _texts(sample)
+        key = hashlib.sha256((normalize(user) + "\x00" + normalize(assistant)).encode()).hexdigest()
+        question = hashlib.sha256(normalize(user).encode()).hexdigest()
+        if key in seen and not allow_repeat:
             dropped["tekrar"] += 1
             continue
         seen.add(key)
@@ -115,8 +195,22 @@ def main(argv: Optional[List[str]] = None) -> None:
     parser.add_argument("--min_answer_tr", type=int, default=20)
     parser.add_argument("--min_answer_code", type=int, default=30)
     parser.add_argument("--gen", default="data/gen", help="gen_data.py çıktı klasörü (yoksa atlanır)")
+    parser.add_argument("--rc", default="data/raw/rc", help="Okuma-anlama setleri (K49)")
+    parser.add_argument("--mix", choices=["v2", "k49"], default="v2")
+    parser.add_argument("--seed", type=int, default=20261231)
     args = parser.parse_args(argv)
     raw, out = Path(args.raw), Path(args.out)
+
+    if args.mix == "k49":
+        import random
+        train, val, dropped = build(k49_samples(args, random.Random(args.seed)), max_chars=K49_MAX_CHARS,
+                                    allow_repeat=True)
+        random.Random(args.seed).shuffle(train)
+        write_jsonl(out / "train_v3.jsonl", train)
+        write_jsonl(out / "val_v3.jsonl", val)
+        print(f"train {len(train)} | val {len(val)} | elenen {dict(dropped)}")
+        print(f"kaynak {dict(Counter(s['source'] for s in train))}")
+        return
 
     def all_samples():
         yield from oasst_samples(raw / "oasst2_ready.jsonl.gz", "en", args.general_oasst)

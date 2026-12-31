@@ -52,6 +52,7 @@ Neye bakılır:
 | Metin üret | `scripts\generate.py --checkpoint checkpoints\s1_hybrid_final.pt --prompt "def fib(n):"` (sohbet modeli için `--chat`) |
 | Modelleri aynı istemlerle karşılaştır | `scripts\sample_small.py --runs s1_hybrid_reg s1_hybrid s1_dense` |
 | Sabit değerlendirme seti | `scripts\eval_model.py --checkpoint <dosya> --tag <etiket>` → `runs/eval/` |
+| Beceri ölçümü: araç çağırma, belgeden okuma (XQuAD-tr, SQuAD), alan kaybı | `scripts\eval_skills.py --checkpoint <dosya>` (taban model); ince ayarlı model için `--rc-format chat` → `runs/eval/skills_<etiket>.json` |
 | CPU hız, bellek, spike ve seyrek hesap ölçümü | `scripts\bench_cpu.py` (Pi'de de çalışır; `--threads`, `--runs`) |
 | Sohbet arayüzü | `scripts\chat_ui.py --checkpoint <sft dosyası>` |
 
@@ -59,7 +60,7 @@ Neye bakılır:
 | Ne | Komut |
 |---|---|
 | Ön eğitim verisi v4 | `scripts\build_pretrain_v4.py --sources ...` sonra `--mix` |
-| SFT verisi | `scripts\build_sft_data.py` → `scripts\prepare_sft_data.py` → `scripts\train_sft.py` |
+| SFT verisi (K49: sohbet + araç + belgeden okuma) | `scripts\build_sft_data.py --mix k49` → `scripts\prepare_sft_data.py --jsonl data/sft/train_v3.jsonl --output_dir data/sft/train_bin_v3 --max_seq_len 2048` (val için `val_v3` → `val_bin_v3`) → Colab: `scripts\colab_sft.py --gpu A100 --no-drive --base <taban ağırlık> --lr 1e-4` |
 | LLM ile veri üretimi | `scripts\gen_data.py --pilot ...` (ayrıntı [VERI.md](VERI.md)) |
 | Tokenizer (16K BPE v2'yi yeniden üretmek) | `scripts\train_tokenizer_massive.py` |
 | RAG derlemi ve indeksi | `scripts\fetch_rag_corpus.py` → `scripts\build_rag_index.py` → `scripts\rag_search.py --query "..."` |

@@ -155,3 +155,34 @@ FORMATS: Dict[str, Callable[[List[dict], random.Random], List[str]]] = {
 def build_texts(fmt: str, rows: List[dict], seed: str) -> List[str]:
     """Bir satır grubundan RAFT biçimli metinler; aynı tohumla her zaman aynı çıktı."""
     return FORMATS[fmt](rows, random.Random(seed))
+
+
+# --- SFT ve sunucu: aynı RAFT biçimi sohbet turlarına bölünür (K49) ---------------------------------
+
+RAG_SYSTEM = {
+    "tr": "Sen Mergen'sin, yardımsever bir asistansın. Soruları verilen belgelere dayanarak cevapla; "
+          "cevap belgelerde yoksa bunu söyle.",
+    "en": "You are Mergen, a helpful assistant. Answer using the given documents; "
+          "if the answer is not in them, say so.",
+}
+
+
+def rag_user_turn(passages: Sequence[Passage], question: str, lang: str = "en") -> str:
+    """İlk kullanıcı turu: belgeler + soru (render ile aynı düzen, cevap satırı yok)."""
+    return render(passages, [(question, "")], lang=lang).rsplit("\n", 1)[0]
+
+
+def raft_to_chat(text: str, lang: str = "en") -> Optional[dict]:
+    """RAFT metni → {"system", "user", "assistant", "history"}; ilk turda belgeler + ilk soru, sonra yalnız sorular."""
+    import re
+    _, _, _, question, answer = LABELS[lang]
+    head, sep, rest = text.partition(f"\n\n{question}: ")
+    if not sep:
+        return None
+    pairs = re.findall(rf"(.*?)\n{answer}: (.*?)(?:\n\n{question}: |\Z)", rest, re.S)
+    pairs = [(q.strip(), a.strip()) for q, a in pairs if q.strip() and a.strip()]
+    if not pairs:
+        return None
+    turns = [(f"{head}\n\n{question}: {pairs[0][0]}", pairs[0][1]), *pairs[1:]]
+    return {"system": RAG_SYSTEM[lang], "user": turns[-1][0], "assistant": turns[-1][1],
+            "history": [list(t) for t in turns[:-1]]}
