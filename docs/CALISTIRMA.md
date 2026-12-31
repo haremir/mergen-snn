@@ -23,7 +23,7 @@ Küçük deney kuyruğu (17M, üç koşu):
 ```powershell
 .venv\Scripts\python.exe scripts\colab_small.py --gpu A100
 ```
-A100 yoksa `--gpu L4`. Drive bağlanamazsa `--no-drive` (veri bilgisayardan 20 MB'lık parçalarla yüklenir, kayıtlar VM diskinde kalır; VM düşerse yalnız indirilmiş kayıtlar kalır).
+A100 yoksa `--gpu L4`. Drive bağlanamazsa `--no-drive` (veri oturum açılmadan önce 20 MB'lık parçalar halinde xz ile sıkıştırılır (`data/processed/_upload_cache/`, ~%46'ya iner), yüklenir ve VM'de açılır; kayıtlar VM diskinde kalır; VM düşerse yalnız indirilmiş kayıtlar kalır).
 
 Tek yapılandırma: `scripts/colab_start.py --gpu A100 --config <yaml>`. SFT: `scripts/colab_sft.py --gpu A100 --base <pretrain dosyası>`.
 

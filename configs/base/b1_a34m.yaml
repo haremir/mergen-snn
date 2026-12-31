@@ -1,0 +1,62 @@
+# Taban model (K48): A boyu (34,1M, 512 x 8), a6 spike ayarı, K45 karışımının tamamı.
+# 54.500 adım x 32K token = 1,786B token (bpe_train_base.bin 1,789B; tek geçiş).
+# Ölçek denemesinde (M17) A100'de 322k tok/s ölçüldü: eğitim ~1,6 saat.
+# Çalıştırma: python scripts/colab_small.py --gpu A100 --no-drive --configs configs/base/b1_a34m.yaml
+data:
+  block_size: 4096
+  batch_size: 8
+  train_bin: data/processed/bpe_train_base.bin
+  val_bin: data/processed/bpe_val_base.bin  # val_files varken yalnız varlığı denetlenir
+  val_files:
+    base: data/processed/bpe_val_base.bin
+    tr: data/processed/v4_val/tr.bin
+    en: data/processed/v4_val/en.bin
+    qa: data/processed/v4_val/qa.bin
+  use_streaming: true
+  num_workers: 4
+  pin_memory: true
+
+model:
+  name: mergen_lm
+  vocab_size: 16384
+  embed_dim: 512
+  hidden_size: 512
+  num_blocks: 8
+  num_heads: 8  # head_dim = 64
+  ffn_hidden: 1408
+  max_seq: 4096
+  spiking: true
+  spike_mode: inputs
+  spike_levels: 8
+  spike_signed: true
+  membrane_beta: 0.0
+  threshold: 0.5
+  tie_weights: true
+  dense_sites:
+  - qk
+  - head
+
+training:
+  run_name: b1_a34m
+  epochs: 1
+  max_steps_per_epoch: 54500
+  grad_accum_steps: 1  # adım başına 8 x 1 x 4096 = 32K token
+  learning_rate: 0.001
+  optimizer: adamw
+  weight_decay: 0.1
+  precision: bf16
+  warmup_steps: 1000
+  checkpoint_every: 2000
+  checkpoint_keep: 1
+  compile: true
+  eval_every: 2000
+  val_max_steps: 20
+  resume: auto
+  checkpoint_dir: checkpoints
+  device: cuda
+  log_every: 50
+  clip_grad_norm: 1.0
+  spike_reg_weight: 10.0
+  target_spike: 0.15
+  spike_min_rate: 0.02
+  spike_dead_weight: 10.0

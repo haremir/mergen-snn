@@ -117,3 +117,40 @@ def test_upload_survives_hung_commands_and_resumes(tmp_path, monkeypatch):
     calls["upload"].clear()
     common.upload_file(local, str(target), "s")  # zaten tamam: hiçbir şey gönderilmez
     assert calls["upload"] == []
+
+
+def test_upload_compressed_parts_roundtrip(tmp_path, monkeypatch):
+    """xz parçaları önbellekte üretilir, yüklenir, VM'de açılarak birleştirilir; ikinci çağrı yeniden sıkıştırmaz."""
+    vm = tmp_path / "vm"
+    vm.mkdir()
+    local = tmp_path / "veri.bin"
+    local.write_bytes(bytes(range(256)) * 41)
+    monkeypatch.setattr(common, "CHUNK", 3000)
+    monkeypatch.setattr(common, "UPLOAD_DIR", str(vm))
+    monkeypatch.setattr(common, "UPLOAD_CACHE", tmp_path / "cache")
+    real_parts = common.compressed_parts
+    monkeypatch.setattr(common, "compressed_parts", lambda f, workers=None: real_parts(f, workers=1))
+    uploaded = []
+
+    def fake_remote(code, session, timeout=60):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            exec(code, {})
+        return subprocess.CompletedProcess([], 0, out.getvalue(), "")
+
+    def fake_colab(*args, **kwargs):
+        if args[0] == "upload":
+            uploaded.append(Path(args[4]).name)
+            Path(args[4]).write_bytes(Path(args[3]).read_bytes())
+        return subprocess.CompletedProcess([], 0, "", "")
+
+    monkeypatch.setattr(common, "remote", fake_remote)
+    monkeypatch.setattr(common, "colab", fake_colab)
+    target = vm / "data" / "veri.bin"
+    common.upload_file(local, str(target), "s", compress=True)
+    assert target.read_bytes() == local.read_bytes()
+    assert uploaded == [f"_yukleme_veri.bin.{i:04d}.xz" for i in range(4)]
+    assert not list(vm.glob("_yukleme_*"))
+    parts = list((tmp_path / "cache").rglob("*.xz"))
+    stamps = [p.stat().st_mtime_ns for p in parts]
+    assert len(parts) == 4 and real_parts(local, workers=1) and stamps == [p.stat().st_mtime_ns for p in parts]

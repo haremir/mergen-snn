@@ -10,7 +10,7 @@ Oturum düşerse aynı komut kaldığı yerden sürdürür (bitmiş koşular atl
 
 Drive bağlanamazsa (HTTP 400 gibi):
     python scripts/colab_small.py --gpu L4 --no-drive
-Veri bilgisayardan parça parça yüklenir (1B token'lık dosya ~45 dk), kayıtlar VM diskinde tutulur ve
+Veri oturum açılmadan önce xz ile sıkıştırılır (~%46'ya iner), parça parça yüklenir, VM'de açılır; kayıtlar VM diskinde tutulur ve
 small_sync.py ile bilgisayara indirilir. Bu modda small_* scriptleri de --no-drive ile çalıştırılır.
 """
 
@@ -24,7 +24,8 @@ if "--no-drive" in sys.argv:
     os.environ["MERGEN_REMOTE_BASE"] = "/content/mergen_out"
 
 from colab_common import (  # noqa: E402  (ortam değişkeni içe aktarmadan önce ayarlanmalı)
-    REMOTE_LOG, REMOTE_REPO, ROOT, colab, log, queue_launch_code, remote, session_exists, upload_file,
+    REMOTE_LOG, REMOTE_REPO, ROOT, colab, compressed_parts, log, queue_launch_code, remote, session_exists,
+    upload_file,
 )
 
 REPO_URL = "https://github.com/haremir/mergen-snn.git"
@@ -91,6 +92,9 @@ def main() -> None:
     for path in vals:
         if not (ROOT / path).exists():
             raise SystemExit(f"Yok: {path}")
+    uploads = ([data] if args.no_drive else []) + vals
+    for path in uploads:  # sıkıştırma GPU zamanı yakmasın diye oturumdan önce
+        compressed_parts(ROOT / path)
     if not session_exists(args.session):
         log(f"Oturum açılıyor: {args.session} ({args.gpu})")
         if colab("new", "-s", args.session, "--gpu", args.gpu, interactive=True).returncode != 0:
@@ -101,7 +105,7 @@ def main() -> None:
         setup = remote(setup_code(data), args.session, timeout=1800)
         if "VERI_YOK" not in setup.stdout and "KURULUM_TAMAM" not in setup.stdout:
             raise SystemExit(f"Kurulum başarısız:\n{setup.stdout[-2000:]}\n{setup.stderr[-2000:]}")
-        upload_file(ROOT / data, f"{REMOTE_REPO}/{data}", args.session)
+        upload_file(ROOT / data, f"{REMOTE_REPO}/{data}", args.session, compress=True)
     else:
         log("DRIVE: bağlantı çıkarsa tarayıcıda onayı sonuna kadar ver, SONRA bu pencerede Enter'a bas. GPU bu sırada ücretli çalışıyor.")
         colab("drivemount", "-s", args.session, interactive=True)
@@ -118,7 +122,7 @@ def main() -> None:
             raise SystemExit(f"Kurulum başarısız:\n{setup.stdout[-2000:]}\n{setup.stderr[-2000:]}")
         log(next(l for l in setup.stdout.splitlines() if l.startswith("COMMIT:")))
     for path in vals:
-        upload_file(ROOT / path, f"{REMOTE_REPO}/{path}", args.session)
+        upload_file(ROOT / path, f"{REMOTE_REPO}/{path}", args.session, compress=True)
 
     result = remote(queue_launch_code(args.configs), args.session)
     if "BASLATILDI" not in result.stdout and "ZATEN_CALISIYOR" not in result.stdout:

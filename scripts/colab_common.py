@@ -209,9 +209,9 @@ print("PARTS::" + json.dumps({
 """
 
 _JOIN_CODE = r"""
-import os, shutil
-target, prefix, count, size = __ARGS__
-parts = [f"{prefix}{i:04d}" for i in range(count)]
+import lzma, os, shutil
+target, prefix, count, size, ext = __ARGS__
+parts = [f"{prefix}{i:04d}{ext}" for i in range(count)]
 missing = [os.path.basename(p) for p in parts if not os.path.exists(p)]
 if missing:
     print("EKSIK::", missing[:5])
@@ -220,7 +220,7 @@ else:
     tmp = target + ".birlesiyor"
     with open(tmp, "wb") as out:
         for p in parts:
-            with open(p, "rb") as f:
+            with (lzma.open(p) if ext == ".xz" else open(p, "rb")) as f:
                 shutil.copyfileobj(f, out, 16 << 20)
     if os.path.getsize(tmp) == size:
         os.replace(tmp, target)
@@ -251,12 +251,57 @@ def _remote_parts(remote_path: str, prefix: str, session: str) -> dict:
     return json.loads(out.split("PARTS::", 1)[1].splitlines()[0])
 
 
-def upload_file(local: Path, remote_path: str, session: str) -> None:
+UPLOAD_CACHE = ROOT / "data" / "processed" / "_upload_cache"
+
+
+def _compress_part(job) -> None:
+    import lzma
+    local, offset, out = job
+    with open(local, "rb") as source:
+        source.seek(offset)
+        data = source.read(CHUNK)
+    tmp = Path(str(out) + ".tmp")
+    tmp.write_bytes(lzma.compress(data, preset=6))
+    os.replace(tmp, out)
+
+
+def compressed_parts(local: Path, workers: int = None) -> list:
+    """Dosyanın xz ile sıkıştırılmış CHUNK'lık parçaları (önbellekte; dosya değişmediyse yeniden üretilmez).
+
+    Token dosyaları xz ile ~%46'ya iner (2026-12-31 ölçümü), yükleme süresi yarıya düşer. Oturum açılmadan
+    önce çağrılırsa sıkıştırma GPU zamanı harcamaz.
+    """
+    import math
+    from concurrent.futures import ProcessPoolExecutor
+    stat = local.stat()
+    count = max(1, math.ceil(stat.st_size / CHUNK))
+    folder = UPLOAD_CACHE / f"{local.name}.{stat.st_size}.{stat.st_mtime_ns}.{CHUNK}"
+    folder.mkdir(parents=True, exist_ok=True)
+    parts = [folder / f"{i:04d}.xz" for i in range(count)]
+    jobs = [(str(local), i * CHUNK, str(part)) for i, part in enumerate(parts) if not part.exists()]
+    if jobs:
+        log(f"Sıkıştırılıyor: {local.name} ({len(jobs)}/{count} parça)")
+        if (workers or os.cpu_count() or 1) == 1:
+            for job in jobs:
+                _compress_part(job)
+        else:
+            with ProcessPoolExecutor(max_workers=workers) as pool:
+                list(pool.map(_compress_part, jobs))
+        packed = sum(part.stat().st_size for part in parts)
+        log(f"Sıkıştırıldı: {local.name} {stat.st_size / 1e6:.0f} → {packed / 1e6:.0f} MB")
+    for old in UPLOAD_CACHE.glob(f"{local.name}.*"):  # aynı dosyanın eski sürümleri
+        if old != folder:
+            shutil.rmtree(old, ignore_errors=True)
+    return parts
+
+
+def upload_file(local: Path, remote_path: str, session: str, compress: bool = False) -> None:
     """Dosyayı parça parça VM'ye yükler, sonra tek komutla birleştirir.
 
     Her parça kendi dosyası olarak yüklenir; parça başına uzak komut çalıştırılmaz (2026-12-22'de
     parçayı yerine yazan komutlar takılıyordu). Kesilirse yeniden çağrı yalnız eksik veya yanlış
     boyutlu parçaları gönderir. Hedef zaten doğru boyuttaysa hiçbir şey yapmaz.
+    compress=True: parçalar xz ile sıkıştırılmış gönderilir (`compressed_parts`), VM birleştirirken açar.
     """
     import math
     import tempfile
@@ -264,7 +309,10 @@ def upload_file(local: Path, remote_path: str, session: str) -> None:
     count = max(1, math.ceil(size / CHUNK))
     stem = f"_yukleme_{local.name}."
     prefix = f"{UPLOAD_DIR}/{stem}"
-    expected = {f"{stem}{i:04d}": min(CHUNK, size - i * CHUNK) for i in range(count)}
+    ext = ".xz" if compress else ""
+    packed = compressed_parts(local) if compress else None
+    expected = {f"{stem}{i:04d}{ext}": (packed[i].stat().st_size if compress else min(CHUNK, size - i * CHUNK))
+                for i in range(count)}
 
     for round_no in range(3):
         info = _remote_parts(remote_path, prefix, session)
@@ -273,26 +321,32 @@ def upload_file(local: Path, remote_path: str, session: str) -> None:
         todo = [i for i, (name, n) in enumerate(expected.items()) if info["parts"].get(name) != n]
         if not todo:
             break
-        log(f"Yükleniyor: {local.name} ({size / 1e6:.0f} MB, {len(todo)}/{count} parça eksik, tur {round_no + 1})")
+        mb = sum(expected.values()) / 1e6
+        log(f"Yükleniyor: {local.name} ({mb:.0f} MB{' xz' if compress else ''}, {len(todo)}/{count} parça eksik, "
+            f"tur {round_no + 1})")
         with tempfile.TemporaryDirectory() as tmp, open(local, "rb") as source:
             for done, i in enumerate(todo, 1):
-                source.seek(i * CHUNK)
-                part = Path(tmp) / f"{stem}{i:04d}"
-                part.write_bytes(source.read(CHUNK))
+                if compress:
+                    part = packed[i]
+                else:
+                    source.seek(i * CHUNK)
+                    part = Path(tmp) / f"{stem}{i:04d}"
+                    part.write_bytes(source.read(CHUNK))
                 for attempt in range(REMOTE_TRIES):
-                    if colab("upload", "-s", session, str(part), f"{prefix}{i:04d}", timeout=600).returncode == 0:
+                    if colab("upload", "-s", session, str(part), f"{prefix}{i:04d}{ext}", timeout=600).returncode == 0:
                         break
-                    log(f"Parça yüklenemedi, tekrar deneniyor: {part.name} ({attempt + 1}/{REMOTE_TRIES})")
+                    log(f"Parça yüklenemedi, tekrar deneniyor: {stem}{i:04d}{ext} ({attempt + 1}/{REMOTE_TRIES})")
                     time.sleep(10)
                 else:
-                    raise SystemExit(f"Yükleme başarısız: {local.name} {part.name}")
-                part.unlink()
+                    raise SystemExit(f"Yükleme başarısız: {local.name} {stem}{i:04d}{ext}")
+                if not compress:
+                    part.unlink()
                 if done % 5 == 0 or done == len(todo):
                     log(f"  {local.name}: {done}/{len(todo)} parça")
     else:
         raise SystemExit(f"Parçalar üç turda tamamlanamadı: {local.name}")
 
-    code = _JOIN_CODE.replace("__ARGS__", json.dumps([remote_path, prefix, count, size]))
+    code = _JOIN_CODE.replace("__ARGS__", json.dumps([remote_path, prefix, count, size, ext]))
     out = remote_retry(code, session, "BIRLESTI::", timeout=600)
     if out is None:
         raise SystemExit(f"Parçalar birleştirilemedi: {local.name}")
