@@ -10,6 +10,8 @@ Görevler (hepsi eğitime girmemiş verilerle):
   model `<assistant>`tan sonra açgözlü üretir. Çağrı beklenen türlerde: biçim (çözümlenebilir `<tool_call>`),
   doğru araç adı, tam eşleşme. Beklenmeyenlerde: none = çağrı yok ve araçlardan söz etmiyor (ret kalıbı
   ezberi `tool_talk`), missing = çağrı yok, clarify = çağrı yok ve soru soruyor. `correct` her türün puanı.
+- tools_constrained: aynı set, şemaya bağlı çözümlemeyle (`mergen.models.tool_decoding`): çağırma kararı
+  modelde, ad ve enum şemadaki adaylardan seçilir, sayı alanına yalnız rakam yazılır.
 - rc_short: `data/eval/rc_tr_short.jsonl`, kurgusal varlıklarla kısa Türkçe belgeler (1 veya 3 belge,
   %20 cevapsız); cevap dünya bilgisinden değil yalnız belgeden bulunabilir.
 - rc_tr / rc_en: XQuAD-tr ve SQuAD v2 doğrulama bölümü, ön eğitimdeki RAFT biçiminde (doğru pasaj +
@@ -41,6 +43,7 @@ from tokenizers import Tokenizer  # noqa: E402
 from mergen.data.chat_format import END_TOKEN, build_prompt, parse_tool_calls, render_tool_dialogue  # noqa: E402
 from mergen.data.reading_comprehension import NO_ANSWER, NO_ANSWER_TR, RAG_SYSTEM, rag_user_turn, render  # noqa: E402
 from mergen.models.loader import load_model  # noqa: E402
+from mergen.models.tool_decoding import ToolDecoder  # noqa: E402
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
@@ -115,19 +118,21 @@ def tool_item_correct(kind: str, text: str, calls: list, expected: list) -> dict
     return {"no_call": no_call, "correct": no_call}
 
 
-def eval_tools(model, tok, n: int, samples: list, path: str = TOOLS_FILE) -> dict:
+def eval_tools(model, tok, n: int, samples: list, path: str = TOOLS_FILE, constrained: bool = False) -> dict:
     rows = [json.loads(l) for l in open(ROOT / path, encoding="utf-8")][: n or None]
     per = defaultdict(Counter)
+    decoder = ToolDecoder(model, tok) if constrained else None
+    task = "tools_constrained" if constrained else "tools"
     for r in rows:
         prompt = render_tool_dialogue(r["system"], r["tools"], [{"role": "user", "content": r["user"]}]) + "<assistant>"
-        text = greedy(model, tok, prompt, 120)
+        text = decoder.reply(prompt, r["tools"]) if constrained else greedy(model, tok, prompt, 120)
         calls = parse_tool_calls(text)
         score = tool_item_correct(r["kind"], text, calls, r["expected"])
         part = r.get("part", "all")
         for key in (f"{part}/{r['kind']}", part):
             per[key]["n"] += 1
             per[key].update({k: int(v) for k, v in score.items()})
-        samples.append({"task": "tools", "id": r["id"], "part": part, "kind": r["kind"], "user": r["user"], "output": text,
+        samples.append({"task": task, "id": r["id"], "part": part, "kind": r["kind"], "user": r["user"], "output": text,
                         "calls": calls, "expected": r["expected"], **score})
     out = {k: {m: round(v / c["n"], 3) for m, v in c.items() if m != "n"} | {"n": c["n"]} for k, c in sorted(per.items())}
     for part in {k.split("/")[0] for k in per if "/" in k}:
@@ -274,8 +279,8 @@ def main() -> None:
     samples = []
     for task in args.tasks:
         t0 = time.time()
-        if task == "tools":
-            result[task] = eval_tools(model, tok, 0, samples)
+        if task in ("tools", "tools_constrained"):
+            result[task] = eval_tools(model, tok, 0, samples, constrained=task == "tools_constrained")
         elif task in RC_FILES or task == "rc_short":
             n = 0 if task == "rc_short" else args.n  # sabit setin tamamı
             result[task] = eval_rc(model, tok, task, n, samples, args.rc_format) | {"format": args.rc_format}
