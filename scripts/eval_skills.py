@@ -2,18 +2,23 @@
 
     python scripts/eval_skills.py --checkpoint checkpoints/b1_a34m_final.pt
     python scripts/eval_skills.py --checkpoint checkpoints/p_a34m_final.pt --tasks tools rc_tr --n 40
+    python scripts/eval_skills.py --checkpoint checkpoints/b1_a34m_epoch1_sft.pt --rc-format chat --tasks tools rc_short
 
 Görevler (hepsi eğitime girmemiş verilerle):
-- tools: `data/eval/tools_v1.jsonl` (eğitimde görülmemiş araç şemaları). İstem eğitimdeki
-  `render_tool_dialogue` biçiminde, model `<assistant>`tan sonra açgözlü üretir. Ölçütler: biçim
-  (çözümlenebilir `<tool_call>`), doğru araç adı, argümanların tam eşleşmesi; araç gerekmeyen,
-  uygun aracın olmadığı ve bilgi eksik isteklerde hiç çağrı yapmama.
+- tools: `data/eval/tools_v2.jsonl`; iki parça: `robot` (ürünün araç seti, eğitimde görülen şemalar, yeni
+  cümleler) ve `unseen` (eğitime hiç girmeyen şemalar). İstem eğitimdeki `render_tool_dialogue` biçiminde,
+  model `<assistant>`tan sonra açgözlü üretir. Çağrı beklenen türlerde: biçim (çözümlenebilir `<tool_call>`),
+  doğru araç adı, tam eşleşme. Beklenmeyenlerde: none = çağrı yok ve araçlardan söz etmiyor (ret kalıbı
+  ezberi `tool_talk`), missing = çağrı yok, clarify = çağrı yok ve soru soruyor. `correct` her türün puanı.
+- rc_short: `data/eval/rc_tr_short.jsonl`, kurgusal varlıklarla kısa Türkçe belgeler (1 veya 3 belge,
+  %20 cevapsız); cevap dünya bilgisinden değil yalnız belgeden bulunabilir.
 - rc_tr / rc_en: XQuAD-tr ve SQuAD v2 doğrulama bölümü, ön eğitimdeki RAFT biçiminde (doğru pasaj +
   2 çeldirici; örneklerin %20'sinde doğru pasaj yok). Ölçütler: tam eşleşme, token F1, cevabı içerme,
   doğru belge numarası, cevap yokken "belgelerde yok" deme. `--rc-format chat`: ince ayarlı model için aynı
   belgeler sohbet biçiminde (`RAG_SYSTEM` + belgeler ve soru kullanıcı turunda; K49 SFT verisiyle aynı).
 - loss: alan alan doğrulama kaybı (taban karışımı, TR, EN, soru-cevap), aynı rastgele parçalar.
-Sonuç `runs/eval/skills_<etiket>.json`, örnek çıktılar `..._samples.jsonl` dosyasına yazılır.
+Sonuç `runs/eval/skills_<etiket>.json`, örnek çıktılar `..._samples.jsonl` dosyasına yazılır; dosya varsa
+yalnız seçilen görevler güncellenir, diğer görevlerin sonuçları korunur.
 """
 
 import argparse
@@ -44,6 +49,8 @@ LOSS_FILES = {"base": "data/processed/bpe_val_base.bin", "tr": "data/processed/v
               "en": "data/processed/v4_val/en.bin", "qa": "data/processed/v4_val/qa.bin"}
 RC_FILES = {"rc_tr": ("data/raw/rc/xquad/xquad.tr/validation-00000-of-00001.parquet", "tr"),
             "rc_en": ("data/raw/rc/squad_v2/squad_v2/validation-00000-of-00001.parquet", "en")}
+TOOLS_FILE = "data/eval/tools_v2.jsonl"
+RC_SHORT_FILE = "data/eval/rc_tr_short.jsonl"
 NO_ORACLE_RATE = 0.2
 DISTRACTORS = 2
 
@@ -86,30 +93,47 @@ def _args_match(got: dict, want: dict) -> bool:
     return set(got) == set(want) and all(_same(got[k], want[k]) for k in want)
 
 
-def eval_tools(model, tok, n: int, samples: list) -> dict:
-    rows = [json.loads(l) for l in open(ROOT / "data/eval/tools_v1.jsonl", encoding="utf-8")][: n or None]
+TOOL_TALK = re.compile(r"\bara[çc]|\btools?\b", re.I)  # sohbet cevabında araçlardan söz etmek: ret kalıbı ezberi
+
+
+def tool_item_correct(kind: str, text: str, calls: list, expected: list) -> dict:
+    """Tek örneğin puanı. Çağrı beklenmeyen türlerde ölçüt türe göre değişir:
+    none: çağrı yok, boş değil ve araçlardan söz etmiyor; missing: çağrı yok; clarify: çağrı yok ve soru soruyor."""
+    no_call = not calls and "<tool_call>" not in text
+    body = text.replace(END_TOKEN, "").strip()
+    if expected:
+        name = [x["name"] for x in calls] == [x["name"] for x in expected]
+        exact = len(calls) == len(expected) and all(
+            g["name"] == w["name"] and _args_match(g["arguments"], w["arguments"]) for g, w in zip(calls, expected))
+        return {"format": bool(calls), "name": name, "exact": exact, "correct": exact}
+    talk = bool(TOOL_TALK.search(body))
+    if kind == "none":
+        return {"no_call": no_call, "tool_talk": talk, "correct": no_call and bool(body) and not talk}
+    if kind == "clarify":
+        asks = no_call and "?" in body
+        return {"no_call": no_call, "asks": asks, "correct": asks}
+    return {"no_call": no_call, "correct": no_call}
+
+
+def eval_tools(model, tok, n: int, samples: list, path: str = TOOLS_FILE) -> dict:
+    rows = [json.loads(l) for l in open(ROOT / path, encoding="utf-8")][: n or None]
     per = defaultdict(Counter)
     for r in rows:
         prompt = render_tool_dialogue(r["system"], r["tools"], [{"role": "user", "content": r["user"]}]) + "<assistant>"
         text = greedy(model, tok, prompt, 120)
         calls = parse_tool_calls(text)
-        c = per[r["kind"]]
-        c["n"] += 1
-        if r["expected"]:
-            want = r["expected"]
-            c["format"] += bool(calls)
-            c["name"] += [x["name"] for x in calls] == [x["name"] for x in want]
-            c["exact"] += len(calls) == len(want) and all(
-                g["name"] == w["name"] and _args_match(g["arguments"], w["arguments"]) for g, w in zip(calls, want))
-        else:
-            c["exact"] += not calls and "<tool_call>" not in text
-        samples.append({"task": "tools", "id": r["id"], "kind": r["kind"], "user": r["user"], "output": text,
-                        "calls": calls, "expected": r["expected"]})
-    out = {k: {m: round(v / c["n"], 3) for m, v in c.items() if m != "n"} | {"n": c["n"]} for k, c in per.items()}
-    called = [k for k in per if k in ("single", "parallel")]
-    total = sum(per[k]["n"] for k in per)
-    out["overall_exact"] = round(sum(per[k]["exact"] for k in per) / max(1, total), 3)
-    out["call_name_acc"] = round(sum(per[k]["name"] for k in called) / max(1, sum(per[k]["n"] for k in called)), 3)
+        score = tool_item_correct(r["kind"], text, calls, r["expected"])
+        part = r.get("part", "all")
+        for key in (f"{part}/{r['kind']}", part):
+            per[key]["n"] += 1
+            per[key].update({k: int(v) for k, v in score.items()})
+        samples.append({"task": "tools", "id": r["id"], "part": part, "kind": r["kind"], "user": r["user"], "output": text,
+                        "calls": calls, "expected": r["expected"], **score})
+    out = {k: {m: round(v / c["n"], 3) for m, v in c.items() if m != "n"} | {"n": c["n"]} for k, c in sorted(per.items())}
+    for part in {k.split("/")[0] for k in per if "/" in k}:
+        called = [per[f"{part}/{k}"] for k in ("single", "parallel") if f"{part}/{k}" in per]
+        out[part]["call_name_acc"] = round(sum(c["name"] for c in called) / max(1, sum(c["n"] for c in called)), 3)
+        out[part]["call_exact"] = round(sum(c["exact"] for c in called) / max(1, sum(c["n"] for c in called)), 3)
     return out
 
 
@@ -158,11 +182,18 @@ def rc_items(path: str, lang: str, n: int, seed: int = 0) -> list:
 
 
 def eval_rc(model, tok, task: str, n: int, samples: list, fmt: str = "raft") -> dict:
-    path, lang = RC_FILES[task]
+    if task == "rc_short":
+        path, lang = RC_SHORT_FILE, "tr"
+        items = [json.loads(l) for l in open(ROOT / path, encoding="utf-8")][: n or None]
+        for it in items:
+            it["passages"] = [tuple(p) for p in it["passages"]]
+    else:
+        path, lang = RC_FILES[task]
+        items = rc_items(path, lang, n)
     none_text = NO_ANSWER_TR if lang == "tr" else NO_ANSWER
     doc_word = "Belge" if lang == "tr" else "Document"
     c, skipped = Counter(), 0
-    for it in rc_items(path, lang, n):
+    for it in items:
         if fmt == "chat":
             prompt = build_prompt(rag_user_turn(it["passages"], it["question"], lang), RAG_SYSTEM[lang])
         else:
@@ -184,7 +215,8 @@ def eval_rc(model, tok, task: str, n: int, samples: list, fmt: str = "raft") -> 
         else:
             c["unanswerable"] += 1
             c["none_correct"] += says_none
-        samples.append({"task": task, "question": it["question"], "output": out, "golds": it["golds"], "doc": it["doc"]})
+        samples.append({"task": task, "id": it.get("id"), "kind": it.get("kind"), "question": it["question"], "output": out,
+                        "golds": it["golds"], "doc": it["doc"]})
     a, u = max(1, c["answerable"]), max(1, c["unanswerable"])
     return {"n_answerable": c["answerable"], "n_unanswerable": c["unanswerable"], "skipped_long": skipped,
             "exact": round(c["exact"] / a, 3), "f1": round(c["f1"] / a, 3), "contains": round(c["contains"] / a, 3),
@@ -215,7 +247,7 @@ def eval_loss(model, n: int, ctx: int = 1024) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", required=True)
-    parser.add_argument("--tasks", nargs="+", default=["tools", "rc_tr", "rc_en", "loss"])
+    parser.add_argument("--tasks", nargs="+", default=["tools", "rc_short", "rc_tr", "rc_en", "loss"])
     parser.add_argument("--n", type=int, default=100, help="Okuma görevlerinde soru, kayıpta 1024'lük parça sayısı")
     parser.add_argument("--tag", default=None)
     parser.add_argument("--rc-format", choices=["raft", "chat"], default="raft",
@@ -231,25 +263,33 @@ def main() -> None:
     tag = args.tag or Path(args.checkpoint).stem
     result = {"checkpoint": args.checkpoint, "params_m": round(sum(p.numel() for p in model.parameters()) / 1e6, 1),
               "step": ckpt.get("step"), "tokens_seen": ckpt.get("tokens_seen"), "rc_format": args.rc_format}
+    out = ROOT / args.out
+    res_path, samples_path = out / f"skills_{tag}.json", out / f"skills_{tag}_samples.jsonl"
+    old_samples = []
+    if res_path.exists():  # yalnız seçilen görevler yeniden ölçülür, diğer sonuçlar korunur
+        result = json.loads(res_path.read_text(encoding="utf-8")) | result
+    if samples_path.exists():
+        old_samples = [json.loads(l) for l in open(samples_path, encoding="utf-8")]
+        old_samples = [x for x in old_samples if x.get("task") not in args.tasks]
     samples = []
     for task in args.tasks:
         t0 = time.time()
         if task == "tools":
             result[task] = eval_tools(model, tok, 0, samples)
-        elif task in RC_FILES:
-            result[task] = eval_rc(model, tok, task, args.n, samples, args.rc_format)
+        elif task in RC_FILES or task == "rc_short":
+            n = 0 if task == "rc_short" else args.n  # sabit setin tamamı
+            result[task] = eval_rc(model, tok, task, n, samples, args.rc_format) | {"format": args.rc_format}
         elif task == "loss":
             result[task] = eval_loss(model, args.n)
         else:
             raise SystemExit(f"Bilinmeyen görev: {task}")
         print(f"{task} ({time.time() - t0:.0f} sn): {json.dumps(result[task], ensure_ascii=False)}", flush=True)
-    out = ROOT / args.out
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"skills_{tag}.json").write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
-    with open(out / f"skills_{tag}_samples.jsonl", "w", encoding="utf-8") as f:
-        for s in samples:
+    res_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    with open(samples_path, "w", encoding="utf-8") as f:
+        for s in old_samples + samples:
             f.write(json.dumps(s, ensure_ascii=False, default=str) + "\n")
-    print(f"Yazıldı: {out / f'skills_{tag}.json'}")
+    print(f"Yazıldı: {res_path}")
 
 
 if __name__ == "__main__":

@@ -52,7 +52,7 @@ Neye bakılır:
 | Metin üret | `scripts\generate.py --checkpoint checkpoints\s1_hybrid_final.pt --prompt "def fib(n):"` (sohbet modeli için `--chat`) |
 | Modelleri aynı istemlerle karşılaştır | `scripts\sample_small.py --runs s1_hybrid_reg s1_hybrid s1_dense` |
 | Sabit değerlendirme seti | `scripts\eval_model.py --checkpoint <dosya> --tag <etiket>` → `runs/eval/` |
-| Beceri ölçümü: araç çağırma, belgeden okuma (XQuAD-tr, SQuAD), alan kaybı | `scripts\eval_skills.py --checkpoint <dosya>` (taban model); ince ayarlı model için `--rc-format chat` → `runs/eval/skills_<etiket>.json` |
+| Beceri ölçümü (34M karnesi, K51): araç çağırma (`tools_v2`: robot + görülmemiş şema), kısa Türkçe belgeden okuma (`rc_tr_short`), XQuAD-tr, SQuAD, alan kaybı | `scripts\eval_skills.py --checkpoint <dosya>` (taban model); ince ayarlı model için `--rc-format chat`; yalnız bazı görevler: `--tasks tools rc_short` (sonuç dosyasındaki diğer görevler korunur) → `runs/eval/skills_<etiket>.json` |
 | CPU hız, bellek, spike ve seyrek hesap ölçümü | `scripts\bench_cpu.py` (Pi'de de çalışır; `--threads`, `--runs`) |
 | Sohbet arayüzü | `scripts\chat_ui.py --checkpoint <sft dosyası>` |
 

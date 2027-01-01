@@ -1,8 +1,8 @@
 """Sabit değerlendirme setinde bir modeli otomatik ölçütlerle puanlar.
 
 Ölçütler: bitiş işaretiyle durma oranı, ortalama yanıt uzunluğu, tekrar oranı
-(yinelenen 4-gram payı), kod testlerinin geçme oranı, bilinemeyecek sorularda
-çekince ifadesi kullanma oranı. Anlam kalitesi elle değerlendirilir.
+(yinelenen 4-gram payı), döngü oranı (tekrar oranı 0,5 ve üstü cevapların payı),
+kod testlerinin geçme oranı, bilinemeyecek sorularda çekince ifadesi kullanma oranı. Anlam kalitesi elle değerlendirilir.
 
 Kullanım:
     python scripts/eval_model.py --checkpoint checkpoints/stage9b_hybrid_100m_sft.pt --tag sft_base
@@ -43,6 +43,9 @@ def repeat_ratio(ids, n: int = 4) -> float:
     """Yinelenen n-gram payı: 0 hiç tekrar yok, 1'e yaklaştıkça döngü."""
     grams = [tuple(ids[i:i + n]) for i in range(len(ids) - n + 1)]
     return 0.0 if not grams else 1 - len(set(grams)) / len(grams)
+
+
+LOOP_REPEAT = 0.5  # yinelenen 4-gram payı bunu aşan cevap "döngüye girmiş" sayılır
 
 
 def extract_code(text: str) -> str:
@@ -87,6 +90,7 @@ def summarize(results):
             "durma%": round(100 * sum(r["stopped"] for r in rows) / len(rows), 1),
             "ort_token": round(sum(r["tokens"] for r in rows) / len(rows), 1),
             "tekrar": round(sum(r["repeat"] for r in rows) / len(rows), 3),
+            "dongu%": round(100 * sum(r["repeat"] >= LOOP_REPEAT for r in rows) / len(rows), 1),
         }
         code = [r["code_pass"] for r in rows if "code_pass" in r]
         if code:

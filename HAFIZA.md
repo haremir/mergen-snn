@@ -414,6 +414,8 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 - `data/processed/bpe_train_v4.bin` (10 GB) ve `bpe_train_v4_1b.bin` (2 GB): v4 karışımı ve ilk 1B'ı. Kaynak başına dosyalar `data/processed/v4/` altında duruyor; `scripts/build_pretrain_v4.py --mix` ile aynı tohumla yeniden üretilir. `bpe_train_v4_250m.bin` (ablasyonlar) korundu. `configs/small/s1_*.yaml` (M10–M12) `bpe_train_v4_1b.bin`'e işaret ediyor; yeniden koşmak için karışım üretilip ilk 1B token'ı ayrılmalı. Yeni taban model (K40) yeni karışım kullanacak.
 - Depo dışı: Hugging Face önbelleği (`~/.cache/huggingface`, 15,8 GB; başka projelerin modelleri, RAG'in e5-small'ı gerekirse yeniden iner), Windows geçici klasörü, Masaüstündeki `mergenX_demo` ve `social-media-ads-phishing` (GitHub'da güncel).
 
+
+**2027-01-01:** `data/eval/tools_v1.jsonl` (71 araç çağırma isteği; M20 ve M21 ölçümleri bununla yapıldı) kaldırıldı. Yerini `tools_v2.jsonl` aldı: v1'in 71 satırının hepsi + 78 yeni satır, `robot` / `unseen` parçalarıyla (K51 Faz 0). Neden: SFT v4 robot şemalarını öğreteceği için v1'in "görülmemiş şema" ölçümü anlamını yitiriyordu. Eski dosya git geçmişinde (`git show f5e5179:data/eval/tools_v1.jsonl`).
 ---
 
 ## 10. Bilinen sorunlar ve teknik borç
@@ -445,13 +447,14 @@ Amaç: 34M'in (M20 tabanı) bu parametre sayısıyla ulaşabileceği en iyi hâl
 
 **34M karnesi (her fazda aynı ölçüm, `data/eval/`, eğitime girmez):**
 
-| Beceri | Ölçüt | M21 (şimdi) | Hedef ("muazzam", tahmini eşik; kullanıcı değiştirebilir) |
+| Beceri | Ölçüt | M21 (Faz 0 ölçümü, 2027-01-02) | Hedef ("muazzam", tahmini eşik; kullanıcı değiştirebilir) |
 |---|---|---|---|
-| Robot araç çağrısı (eğitimde görülen şemalar, yeni cümleler) | tam eşleşme (ad + argüman) | 0 | ≥ %90 |
-| Görülmemiş şemada araç çağrısı | doğru ad / tam eşleşme | %12 / 0 | ≥ %70 / ≥ %50 |
-| Araç gerekmeyen, eksik bilgi, netleştirme | doğru davranış + ret kalıbı ezberi yok | 8/8 (boş), 3/6, 1/6 | ≥ %85, ezber 0 |
-| Belgeden okuma TR / EN | F1, doğru belge, cevabı varken "yok" | 0,012 / 0,017; %11,5; %62 / %94 | F1 ≥ 0,5; belge ≥ %70; "yok" ≤ %15 |
-| Sohbet (`prompts_v1`, 100 istem) | döngü oranı, 20 istemlik kör karşılaştırma (kullanıcı puanlar) | döngü yüksek (greedy) | döngü ≤ %5; her fazda bir öncekinden iyi |
+| Robot araç çağrısı (`tools_v2` robot, 101) | çağrıda tam eşleşme (ad + argüman) / doğru ad | 0 / %13,9 | ≥ %90 / — |
+| Görülmemiş şemada araç çağrısı (`tools_v2` unseen, 48) | doğru ad / tam eşleşme | 0 / 0 | ≥ %70 / ≥ %50 |
+| Araç gerekmeyen, uygun araç yok, netleştirme (robot + unseen) | doğru davranış (none'da araçlardan söz etmeden) | 9/17 (6'sı ezber), 8/14, 0/16 | ≥ %85, ezber 0 |
+| Kısa Türkçe belgeden okuma (`rc_tr_short`, 150) | F1, cevabı içerme, doğru belge, cevabı varken "yok", cevapsızda "yok" | 0,022; %15,8; %30,8; %47,5; %73,3 | F1 ≥ 0,5; belge ≥ %70; "yok" ≤ %15 |
+| Belgeden okuma XQuAD-tr / SQuAD | F1, cevabı varken "yok" | 0,012 / 0,017; %62 / %94 | F1 ≥ 0,4 |
+| Sohbet (`prompts_v1`, 100 istem) | döngü oranı (örneklemeli / açgözlü), kod testi, çekince; 20 istemlik kör karşılaştırma (kullanıcı puanlar) | %2 / %55; kod %0; çekince %0 | açgözlüde döngü ≤ %10; kod > %0; çekince ≥ %50 |
 | Taban dil | alan kaybı base / tr / en / qa (1024 bağlam) | 3,70 / 3,94 / 4,12 / 4,02 (M20: 3,22 / 3,43 / 3,74 / 3,47) | SFT sonrası M20'den ≤ 0,1 kötü |
 | Edge | üretim tok/s, RSS, aktiflik | 64,9 tok/s, 351 MB, %17,8 | gerilemez (SNN kimliği) |
 
@@ -586,3 +589,5 @@ Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyl
 **2027-01-01 (gece)** — İki commit push edildi. Bakiye artışının nedeni: Google aboneliği yenilendi, ayda 200 birim geliyor (kullanıcı). M20 ve M21'den örnek çıktılar incelendi (yerel, `runs/eval/ornekler_34m.md`, git dışı). Gözlemler: (1) Base metin devamı Türkçe ve İngilizce dilbilgisine büyük ölçüde uyuyor ama konu iki cümlede kayıyor ("yapay sinir ağları" → hastalık metni); "Soru/Cevap" isteminde anlamsız sayı ve İngilizce üretiyor. (2) SFT greedy çıktısı kısa döngüye giriyor ("bir algoritmanın bir algoritmanın…"), örneklemeyle döngü kırılıyor ama içerik yanlış ("Algoritma, bir organizmanın…"); bilinmeyen soruda uyduruyor (2031 nüfusu "700 milyon"). (3) Araç çağrısında sayıyı çoğu zaman doğru kopyalıyor (45, 40 derece), eklemi yanlış eşliyor ("başını" → `right`); araç gerekmeyen 8/8 skoru boş: hepsi SFT verisindeki ret kalıbının ezberi ("Üzgünüm, mevcut araçlarımla hisse senedi…"; train_v3'te bu kalıp 146 örnekte). (4) Okumada soru ne olursa olsun ilk belgenin ilk cümlesini kopyalıyor ve yanlış belge numarası veriyor. SFT v3 karışımı: chat_tr 12.000, chat_en 5.829, RAG 9.545 (çoğu İngilizce), araç 2.722. Sıradaki 34M adımları kullanıcıyla konuşuluyor.
 
 **2027-01-01 (gece, 2)** — Kullanıcı: öncelik 34M'i sınırına kadar güçlendirmek; "bu parametreyle en fazla bu" denene kadar C'ye geçilmez (K51). Yol haritası bölüm 11'e yazıldı: 34M karnesi ve hedefler, Faz 0 ölçüm tabanı, Faz 1 kısıtlı çözümleme ve örnekleme, Faz 2 SFT v4 (robot araç verisi kodla, ret kalıbı çeşitlendirme, Türkçe okuma müfredatı, taban verisi tekrarı, lr taraması), Faz 3 GRPO, Faz 4 taban güçlendirme (dense 34M kontrolü, SNN iyileştirmeleri, tavlama, distilasyon) ve üç koşullu tavan ölçütü. Not: `tools_v1`'in 71 satırının 51'i robot şemaları; SFT v4 bu şemaları öğreteceği için görülmemiş şema ölçümü ayrı sete (`tools_v2`) taşınır.
+
+**2027-01-02** — K51 Faz 0 bitti: ölçüm tabanı kuruldu. `data/eval/tools_v2.jsonl` (149; `robot` 101 = v1'in robot satırları + doğal ifadeler, `unseen` 48 = v1'in ev satırları + yeni asistan seti; unseen araç adları şu anki SFT ve üretim verisinde hiç geçmiyor, denetlendi) ve `data/eval/rc_tr_short.jsonl` (150 kurgusal kısa Türkçe belge: tek belge 50, üç belge 70, cevapsız 30) eklendi; `tools_v1` kaldırıldı (bölüm 9). `eval_skills.py`: parça ve tür bazında puan, `correct` (none'da araçlardan söz etmek ret kalıbı ezberi sayılır, clarify'da soru sormak gerekir), `rc_short` görevi, `--tasks` alt kümesi sonuç dosyasını ezmeden birleştirir. `eval_model.py`: döngü oranı (tekrar ≥ 0,5). Testler 109/109. **M21 karnesi** (bölüm 11 tablosu; `runs/eval/karne/`): robot çağrısında biçim %68 ama tam eşleşme 0, doğru ad %13,9 (ör. "Başını 20 dereceye çevir" → `read_temperature`; eklem adını şemadaki listeden değil uydurarak yazıyor: `right`, `green`); unseen'de doğru ad 0; netleştirme 0/16 (hep çağırıyor); robot none'ların yarısında ret kalıbı ezberi. Kısa belgede cevabı içeren cümleyi kopyalıyor (içerme %15,8), cevabı olanların %47,5'ine "yok"; belge numarası %30,8 (hep "Belge 1" demek ~%61 verirdi). Sohbet: örneklemeyle döngü %2, açgözlüde %55; kod testi 0/20; bilinmeyen soruda çekince 0/10. M20 (taban, RAFT biçimi): araç biçimi robot %12,9, okuma içerme %6,7. Sıradaki: Faz 1 (kısıtlı çözümleme, örnekleme taraması).

@@ -33,3 +33,4 @@ def test_summary_counts():
     ]
     s = e.summarize(rows)
     assert s["code"]["kod_gecti%"] == 100.0 and s["unknown"]["cekince%"] == 0.0 and s["HEPSİ"]["n"] == 2
+    assert s["code"]["dongu%"] == 0.0 and s["unknown"]["dongu%"] == 100.0 and s["HEPSİ"]["dongu%"] == 50.0
