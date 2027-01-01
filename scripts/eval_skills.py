@@ -61,10 +61,10 @@ def greedy(model, tok, prompt: str, max_new: int, stop_at_newline: bool = False)
         if nxt == end_id:
             break
         out.append(nxt)
-        if stop_at_newline and "\n" in tok.decode(out[-1:]):
+        if stop_at_newline and "\n" in tok.decode(out[-1:], skip_special_tokens=False):
             break
         logits, cache = model.generate_step(torch.tensor([[nxt]]), cache)
-    return tok.decode(out)
+    return tok.decode(out, skip_special_tokens=False)  # <tool_call> özel token; atılırsa çağrı görünmez
 
 
 # --- araç çağırma ----------------------------------------------------------------------------------

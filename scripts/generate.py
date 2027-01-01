@@ -116,7 +116,7 @@ def generate_bpe(
 
     with torch.no_grad():
         for _ in range(max_new_tokens):
-            if model.cache_length(cache) >= model.max_seq:
+            if cache is None or model.cache_length(cache) >= model.max_seq:
                 # İlk adım veya bağlam doldu: son parçadan cache'i yeniden kur.
                 keep = model.max_seq if cache is None else model.max_seq // 2
                 inp = torch.tensor([current_ids[-keep:]], dtype=torch.long, device=device)
@@ -148,7 +148,8 @@ def generate_bpe(
                 break
             current_ids.append(next_id)
 
-    text = tokenizer.decode(current_ids[prompt_len:] if chat else current_ids)
+    # Sohbette <tool_call> gibi özel tokenlar korunur (parse_tool_calls bunları arar).
+    text = tokenizer.decode(current_ids[prompt_len:], skip_special_tokens=False) if chat else tokenizer.decode(current_ids)
     if return_info:
         return text, {"stopped": stopped, "new_tokens": len(current_ids) - prompt_len, "ids": current_ids[prompt_len:]}
     return text

@@ -410,3 +410,30 @@ def test_sft_segments_match_whole_text_and_mask_assistant_only():
         assert text.count("<endoftext>") == 2
     ids, trained = encode_sample(tok, tool_row)
     assert TOOL_CALL in tok.decode([i for i, t in zip(ids, trained) if t], skip_special_tokens=False)
+
+
+def test_decoded_model_output_keeps_tool_call_marker():
+    """Üretilen id'ler çözülürken <tool_call> korunmalı; yoksa parse_tool_calls hiçbir çağrı bulamaz."""
+    from tokenizers import Tokenizer
+    from mergen.data.chat_format import TOOL_CALL, parse_tool_calls
+    tok = Tokenizer.from_file(str(Path(__file__).resolve().parent.parent / "data/processed/tokenizer_bpe_v2.json"))
+    ids = tok.encode(TOOL_CALL + '{"name": "led", "arguments": {"on": true}}').ids
+    assert tok.token_to_id(TOOL_CALL) in ids
+    assert parse_tool_calls(tok.decode(ids, skip_special_tokens=False)) == [{"name": "led", "arguments": {"on": True}}]
+    assert parse_tool_calls(tok.decode(ids)) == []  # varsayılan çözme işareti siler (2027-01-01 hatası)
+
+
+def test_generate_bpe_feeds_whole_prompt_on_first_step():
+    """İlk adımda istemin tamamı modele verilmeli (boş cache'te yalnız son token veriliyordu)."""
+    import sys
+    from tokenizers import Tokenizer
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    from generate import generate_bpe
+    tok = Tokenizer.from_file(str(Path(__file__).resolve().parent.parent / "data/processed/tokenizer_bpe_v2.json"))
+    model = small_v2(max_seq=256)
+    seen = []
+    step = model.generate_step
+    model.generate_step = lambda ids, cache=None: (seen.append(ids.shape[1]), step(ids, cache))[1]
+    prompt = "Merhaba, bu bir deneme istemidir."
+    generate_bpe(model, prompt, tok, torch.device("cpu"), max_new_tokens=3, block_size=256)
+    assert seen[0] == len(tok.encode(prompt).ids) and all(n == 1 for n in seen[1:])
