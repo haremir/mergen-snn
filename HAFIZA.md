@@ -178,6 +178,7 @@ Durum: **Geçerli**, **Yerini aldı** (yerine geçen kararla), **Kapandı**.
 | K48 | 2026-12-31 | Taban model A boyunda (34,1M, 512 × 8, a6) K45 karışımının tamamıyla (54.500 adım × 32K = 1,786B token) eğitilir: `configs/base/b1_a34m.yaml`. Ardından ince ayar (araç çağırma, RAG okuma) ve görev testi; C'ye (110M) geçiş ve Pi kartı seçimi bu ölçümlerden sonra konuşulur | Ölçek denemesi (M17–M19): 200M token'da C, A'dan yalnız ~0,05 iyi, derin B geride. A, Pi'de üç kat hızlı okur (RAG darboğazı, K47), ~15 birime biter ve bakiyede (58,12) ince ayar ve deneme payı bırakır; C tam eğitimi (~47 birim + yükleme) bakiyeyi bitirir. Kullanıcının sezgisi: tam veride C öne çıkabilir (veri/parametre oranı A 53, C 16); görev testi A'nın yetip yetmediğini gösterecek | **Çalıştı (M20)** |
 | K49 | 2026-12-31 | İnce ayar (SFT) karışımı ve beceri ölçümü: Türkçe sohbet 12.000 (Türkçe Alpaca, kod ve CS dışı), İngilizce sohbet 5.829 (OASST2 genel, çok turlu), araç çağırma 2.722 (DeepSeek üretimi 1.361 × 2), belgeden okuma 9.545 (SQuAD 3.868, HotpotQA 2.284, BoolQ 1.163, DROP 286, Türkçe `tr_rc` 972 × 2; RAFT biçimi sohbet turlarına bölünmüş, `RAG_SYSTEM`). 2048 token, 30.066 eğitim + 385 doğrulama örneği, 3,9M eğitilen token. Bütün asistan turları eğitilir (eskiden yalnız sonuncusu). Varsayılan sistem istemi "Sen Mergen'sin, yardımsever bir asistansın." (CS uzmanlığı ifadesi kalktı). Ölçüm: `eval_skills.py` (araç çağırma `tools_v1`, XQuAD-tr, SQuAD v2 doğrulama, alan kaybı) | K45: taban model konuşur, okur, araç çağırır; alan bilgisi LoRA ve RAG'da. Araç değerlendirmesi eğitimdekinden farklı şemalarla yapılır, ezber değil genelleme ölçülsün diye. Türkçe Alpaca istisnası VERI.md'de (kullanıcı riski kabul etti) | **Geçerli** |
 | K50 | 2026-12-31 | İnce ayardan (SFT) sonra pekiştirmeli öğrenme adımı: GRPO (soru başına ~8 cevap üretilir, grup ortalamasına göre puanlanır; ayrı ödül modeli yok). Ödüller koddan, doğrulanabilir: araç çağrısı (JSON çözülüyor mu, ad ve argümanlar şemaya uyuyor mu), belgeden okuma (cevap doğru mu, belge numarası doğru mu, pasaj yoksa "belgelerde yok"), biçim (bitiş işaretinde duruyor mu, tekrar yok). Spike aktiflik düzenleyicisi RL sırasında açık kalır. Döngü kendimiz yazılır (TRL HF modelleri için); eğitim istemleri değerlendirme setlerinden ayrı tutulur. Maliyet 34M için A100'de ~30–60 dk, ~5–10 birim (tahmin) | Kullanıcı RL'nin plana eklenmesini istedi. RL yeni yetenek kazandırmaz, SFT sonrası ara sıra yapılan doğru davranışı sıklaştırır (Yue vd., 2025), bu yüzden sıra taban → SFT → RL. Ödülü kod verdiği için hiçbir modelin çıktısı eğitime girmez (lisans kuralı korunur). Ayrı araştırma kolu: ödülle değişen sinaps kuralı (R-STDP), bölüm 11'de; kullanıcı zamanı gelince konuşulacak dedi | **Geçerli** |
+| K51 | 2027-01-01 | C'ye (110M) geçmeden önce 34M (A) sınırına kadar güçlendirilir; "34M tavanı" bölüm 11'deki ölçütle ilan edilir, C o zamana kadar bulunan en iyi reçeteyle eğitilir. Yol haritası bölüm 11, "34M tavan yol haritası" (kullanıcı: "artık bu noktada C'ye geçmeliyiz, bu parametre sayısıyla en fazla bu olur" diyene kadar 34M) | Küçük model hem hedef (Pi'de hız, bellek) hem ucuz deney tabanı: reçete 34M'de ~3–17 birimle, C'de bunun ~3 katıyla denenir (tahmin). M20/M21 örneklerinde hataların çoğu veri ve reçete kaynaklı (ret kalıbı ezberi, az Türkçe okuma verisi, robot aracına özgü az örnek, SFT'de unutma), yani 34M'in kapasitesi henüz sınanmadı. Alternatif "hemen C" reddedildi: aynı veri sorunları C'ye taşınırdı | **Geçerli** |
 
 ---
 
@@ -432,11 +433,59 @@ Ayrıca kaldırılan disk dosyaları: v1–v3c veri ikilileri (~11 GB), eski aş
 1. **Spike girişli mimarinin kalite farkı (6.8–6.11):** CPU ablasyonunda en büyük kaynak sıfırlamasız zar; β=0 + çıkış/Q-K float farkın %55'ini kapatıyor (6.9); zar sıfırlama ve öğrenilen β β=0'ı geçemedi (6.10). Kalan fark tek yerde değil, dört spike yerine yayılmış (en çok FFN girişi, 6.11). Sıradaki: kanal başına ölçek ve öğrenilen eşik (önce FFN girişinde, sonra tümünde).
 2. **Rust çıkarım motoru (K27):** int8 ağırlık, KV cache, tokenizer, seyrek "aktif satırları topla" çekirdeği, NEON; doğruluk PyTorch çıktısıyla birebir test edilir; ARM'a çapraz derleme.
 3. **Veri:** taban model karışımı kuruldu (K40, K45, 2026-12-30): `data/processed/bpe_train_base.bin`, 1,79B token (BPE v2), döküm `docs/VERI.md`. Sıradaki: yeni tarifle küçük CPU pilotu (Colab birimi harcamadan önce), çok işli isteklerde eksik cevapların süzülmesi, SFT verisi.
-4. **Büyük model:** boyut (~50M mı 107M mi) yeni mimari sonuçlarına ve bütçeye göre.
+4. **Büyük model:** C (110M) 34M tavanı ilan edildikten sonra (K51; aşağıdaki yol haritası).
 5. **Bilgi dışarıda, beceri modelde (K38, K47):** Gecikme çalışması ve plan `docs/RAG.md`. RAG'i sonraki ek değil ana tasarım yapmak. Açık sorular: (a) eğitim verisi (getirilen pasaj + çeldiriciler + pasaja dayanan cevap, RAFT biçimi; lisansı serbest kaynaklardan); (b) SNN'e özgü getirme: spike desenlerini anahtar olarak kullanan seyrek/ikili bellek (Hamming uzaklığı, ilişkisel bellek), modelin kendi gizli durumundan sorgu; (c) Pi 3'te bellek: vektör DB diskte, sorgu başına birkaç pasaj bağlama; (d) ölçüt: pasajlı/pasajsız soru-cevap farkı, alan değişiminde (CS → başka alan) başarı.
 6. Sonra: SFT verisi (Türkçe dahil), persona hafızası, araç çağırma, Pi 3 ölçümü, robot.
 7. **Pekiştirmeli öğrenme (K50):** b1 taban → SFT (K49) → GRPO (doğrulanabilir ödüller: araç çağrısı, belgeden okuma, biçim). Önce SFT sonrası `eval_skills.py` sonuçlarına bakılır; ödül alacak kadar doğru cevap yoksa RL beklemeye alınır.
 8. **Ödülle değişen sinaps kuralı (R-STDP), zamanı gelince konuşulacak (kullanıcı, 2026-12-31):** geri yayılımsız, beyindeki gibi yerel öğrenme kuralı (sinaps, iki nöronun ateşleme zamanlamasına göre değişir; değişimin yönünü ödül sinyali belirler). Hedef: robotun Pi üzerinde kullanım sırasında öğrenmesi, SNN'e özgü "ikinci bakış açısı" ve olası makale konusu. Şimdilik araştırma kolu; GRPO sonuçlarından sonra açılır.
+
+### 34M tavan yol haritası (K51, 2027-01-01)
+
+Amaç: 34M'in (M20 tabanı) bu parametre sayısıyla ulaşabileceği en iyi hâli bulmak ve bunu ölçüyle kanıtlamak. Her fazın sonunda karne ölçülür, sonuç model kütüğüne (M22, M23…) ve bu tabloya yazılır. Birim tahminleri ölçülen hızlardan (L4 2,73/sa, T4 1,32/sa, M20 6 sa 26 dk, M21 2 sa 32 dk) türetildi; hepsi **tahmin**.
+
+**34M karnesi (her fazda aynı ölçüm, `data/eval/`, eğitime girmez):**
+
+| Beceri | Ölçüt | M21 (şimdi) | Hedef ("muazzam", tahmini eşik; kullanıcı değiştirebilir) |
+|---|---|---|---|
+| Robot araç çağrısı (eğitimde görülen şemalar, yeni cümleler) | tam eşleşme (ad + argüman) | 0 | ≥ %90 |
+| Görülmemiş şemada araç çağrısı | doğru ad / tam eşleşme | %12 / 0 | ≥ %70 / ≥ %50 |
+| Araç gerekmeyen, eksik bilgi, netleştirme | doğru davranış + ret kalıbı ezberi yok | 8/8 (boş), 3/6, 1/6 | ≥ %85, ezber 0 |
+| Belgeden okuma TR / EN | F1, doğru belge, cevabı varken "yok" | 0,012 / 0,017; %11,5; %62 / %94 | F1 ≥ 0,5; belge ≥ %70; "yok" ≤ %15 |
+| Sohbet (`prompts_v1`, 100 istem) | döngü oranı, 20 istemlik kör karşılaştırma (kullanıcı puanlar) | döngü yüksek (greedy) | döngü ≤ %5; her fazda bir öncekinden iyi |
+| Taban dil | alan kaybı base / tr / en / qa (1024 bağlam) | 3,70 / 3,94 / 4,12 / 4,02 (M20: 3,22 / 3,43 / 3,74 / 3,47) | SFT sonrası M20'den ≤ 0,1 kötü |
+| Edge | üretim tok/s, RSS, aktiflik | 64,9 tok/s, 351 MB, %17,8 | gerilemez (SNN kimliği) |
+
+**Faz 0: ölçüm tabanı (yerel, 0 birim).**
+1. `tools_v2` değerlendirme seti iki parça: robot şemaları için yeni cümleler (ürünün gerçek kullanımı) ve eğitimde hiç görülmeyecek yeni şemalar (genelleme). `tools_v1` cümleleri eğitim üretecinden süzülür.
+2. Kısa Türkçe belgelerle okuma seti (robot kılavuzu tarzı, tek ve çok belgeli).
+3. Ret kalıbı ezberi ölçütü (cevapta araç adı veya "mevcut araçlarım" kalıbı), döngü oranı ölçütü.
+4. `eval_skills.py`: `--tasks` alt kümesi var olan sonuç dosyasını ezmesin, birleştirsin (bilinen hata).
+
+**Faz 1: çıkarım tarafı (0 birim).** Modeli değiştirmez, kullanılabilir tavanı ve modelin gerçek seçimini ayırır; karnede ham ve kısıtlı sonuç ayrı yazılır.
+1. Kısıtlı çözümleme: `<tool_call>` sonrasında yalnız geçerli JSON, şemadaki araç adları, argüman adları ve enum değerleri üretilebilir. LangChain sunucusunda (K43) da kullanılır.
+2. Sohbet için örnekleme ayarı taraması (tekrar cezası, n-gram yasağı, sıcaklık); 6.3 güncellenir.
+
+**Faz 2: SFT v4, veri ve reçete (beklenen en büyük kaldıraç; ~10 birim, T4/L4).**
+1. Robot araç verisi kodla üretilir (LLM'siz, lisans temiz): eklem eş anlamlıları TR/EN ("başını" → `head`), negatif açı, birimler, sıralı ve paralel çağrılar, eksik argümanda netleştirme sorusu, kapsam dışı istekte düz cevap. Görülmemiş şemalar için DeepSeek `tool_call_synth` (K42) çeşitlendirilir.
+2. Ret ve "araç gerekmiyor" cevapları çeşitlendirilir; tek kalıbın 146 kopyası azaltılır.
+3. Türkçe okuma verisi artırılır (şu an 972 × 2, İngilizce ~8.600): kısa belgeden başlayan müfredat (1 belge → çeldiricili 2–5 belge). Üretim DeepSeek ile; harcama öncesi kullanıcıya sorulur.
+4. Unutmayı azaltmak için karışıma %10–20 taban verisi katılır (M21'de alan kaybı ~0,5 bozuldu).
+5. Reçete taraması: lr 3e-5 / 5e-5 / 1e-4, 1–3 tur; en fazla 3 koşu.
+
+**Faz 3: GRPO (K50; ~5–10 birim).** Ödüller koddan: araç çağrısı (JSON, ad, argüman), okuma (cevap, belge numarası, "belgelerde yok"), biçim, döngü cezası. Spike düzenleyicisi açık kalır. Özel döngü, önce yerelde küçük modelle test.
+
+**Faz 4: taban güçlendirme (Faz 2–3 durduğunda ve hata analizi tabanı gösterdiğinde).**
+1. **Dense 34M kontrolü** (aynı veri, aynı adım; ~15–18 birim): SNN'in 34M'deki kalite bedelini ölçer. Kural gereği yalnız kontrol; ürün değil. "Tavan parametreden mi SNN'den mi?" sorusunun cevabı.
+2. **SNN tarafı iyileştirmeler, aynı parametre sayısında:** kanal başına ölçek, öğrenilen eşik (bölüm 11 madde 1). Önce CPU ablasyonu (0 birim), kazanan Colab'da (~16 birim).
+3. **Tavlama (orta eğitim):** M20'den, düşen öğrenme hızıyla ~200–300M token yüksek kaliteli karışım (Cosmopedia, temiz Türkçe, okuma, araç, sohbet; ~6–8 birim).
+4. **Distilasyon (son kaldıraç):** aynı tokenizer'la eğitilmiş daha büyük dense öğretmenden 34M SNN'e logit distilasyonu (bölüm 2: dense öğretmen olarak serbest; ~30–40 birim).
+
+**Tavan ölçütü: "34M için her şeyi yaptık" şu üçü birlikte sağlanınca denir.**
+1. Faz 2, 3 ve Faz 4'ün 3. adımı yapıldı ve son iki kaldıracın hiçbiri karnedeki ana ölçütlerde anlamlı kazanç vermedi (eşik: araç tam eşleşme +3 puan, okuma F1 +0,03, alan kaybı −0,03; tahmini eşik).
+2. Dense 34M kontrolüyle fark SNN iyileştirmelerinden sonra daha fazla kapanmıyor, ya da dense 34M de aynı becerilerde takılıyor (o zaman sınır parametredir).
+3. Hata analizinde kalan hatalar veriyle düzelen türde değil (kapasite: görülmemiş şemada argüman eşleme, çok adımlı akıl yürütme, uzun belge).
+
+Tavan ilan edilince C (110M) o ana kadarki en iyi veri ve reçeteyle eğitilir. 34M robot karnesinde hedefleri tutturursa Pi'deki ürün modeli olarak kalabilir; C genel beceri için eğitilir. Toplam tahmin ~80–100 birim (distilasyon dahil; onsuz ~50–60), bütçe 233 + ayda 200.
 
 Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyle ilgisi yok).
 
@@ -535,3 +584,5 @@ Bekleyen dış iş: Çanakkale oyunu ayrı bir oturumda konuşuluyor (bu projeyl
 **2027-01-01 (akşam)** — SFT (K49) M20 üzerine yapıldı: M21. A100 ve L4 4 saat boyunca yoktu; kullanıcı onayıyla T4 eklendi. İlk T4 denemesi batch 8'de bellek taşırdı, aynı oturumda batch 4 ile sürdü (15.034 adım, 17:42–20:15). SFT doğrulama 2,98 → 2,34. **İki ölçüm hatası bulundu ve düzeltildi:** (1) `eval_skills.py` ve `generate.py --chat` üretimi `tok.decode` ile çözüyordu; HF tokenizers varsayılanı özel tokenları sildiği için `<tool_call>` görünmüyor, hiçbir çağrı sayılmıyordu (M20'nin ilk araç sonucu da bu yüzden geçersiz; düzeltilmiş ölçümde M20 biçim %14, ad 0). (2) `generate.py` ilk adımda boş cache'i "tek token" dalına sokuyor, istemin yalnız son token'ını veriyordu; sohbet çıktıları istemle ilgisiz görünüyordu. İkisi için test eklendi (105/105). Sonuçlar M21 satırında: sohbet ve araç biçimi öğrenildi, içerik zayıf ve tekrara düşüyor; okumada model cevabı olan sorulara da çoğunlukla "belgelerde yok" diyor (eğitimdeki %20 kehanetsiz örnek ve RAFT çeldiricileri fazla baskın olabilir, tahmin). Not: `eval_skills.py --tasks tools` yalnız araç sonucunu yazıp JSON'un eski alanlarını siliyor; tam sonuçlar bu günlükte ve M20/M21 satırlarında. Sıradaki: kullanıcıyla C (110M), kart ve GRPO kararı.
 
 **2027-01-01 (gece)** — İki commit push edildi. Bakiye artışının nedeni: Google aboneliği yenilendi, ayda 200 birim geliyor (kullanıcı). M20 ve M21'den örnek çıktılar incelendi (yerel, `runs/eval/ornekler_34m.md`, git dışı). Gözlemler: (1) Base metin devamı Türkçe ve İngilizce dilbilgisine büyük ölçüde uyuyor ama konu iki cümlede kayıyor ("yapay sinir ağları" → hastalık metni); "Soru/Cevap" isteminde anlamsız sayı ve İngilizce üretiyor. (2) SFT greedy çıktısı kısa döngüye giriyor ("bir algoritmanın bir algoritmanın…"), örneklemeyle döngü kırılıyor ama içerik yanlış ("Algoritma, bir organizmanın…"); bilinmeyen soruda uyduruyor (2031 nüfusu "700 milyon"). (3) Araç çağrısında sayıyı çoğu zaman doğru kopyalıyor (45, 40 derece), eklemi yanlış eşliyor ("başını" → `right`); araç gerekmeyen 8/8 skoru boş: hepsi SFT verisindeki ret kalıbının ezberi ("Üzgünüm, mevcut araçlarımla hisse senedi…"; train_v3'te bu kalıp 146 örnekte). (4) Okumada soru ne olursa olsun ilk belgenin ilk cümlesini kopyalıyor ve yanlış belge numarası veriyor. SFT v3 karışımı: chat_tr 12.000, chat_en 5.829, RAG 9.545 (çoğu İngilizce), araç 2.722. Sıradaki 34M adımları kullanıcıyla konuşuluyor.
+
+**2027-01-01 (gece, 2)** — Kullanıcı: öncelik 34M'i sınırına kadar güçlendirmek; "bu parametreyle en fazla bu" denene kadar C'ye geçilmez (K51). Yol haritası bölüm 11'e yazıldı: 34M karnesi ve hedefler, Faz 0 ölçüm tabanı, Faz 1 kısıtlı çözümleme ve örnekleme, Faz 2 SFT v4 (robot araç verisi kodla, ret kalıbı çeşitlendirme, Türkçe okuma müfredatı, taban verisi tekrarı, lr taraması), Faz 3 GRPO, Faz 4 taban güçlendirme (dense 34M kontrolü, SNN iyileştirmeleri, tavlama, distilasyon) ve üç koşullu tavan ölçütü. Not: `tools_v1`'in 71 satırının 51'i robot şemaları; SFT v4 bu şemaları öğreteceği için görülmemiş şema ölçümü ayrı sete (`tools_v2`) taşınır.
